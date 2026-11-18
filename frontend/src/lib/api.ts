@@ -109,6 +109,13 @@ export type SubmitResponse = {
   mastery_delta?: number;
   concept?: string;
   explanation?: string;
+  // Fields the backend sends but the frontend previously ignored:
+  test_cases_passed?: number;
+  test_cases_total?: number;
+  mastery?: Record<string, number>;        // concept → probability after update
+  next_problem?: { id?: string; title?: string; concept?: string; difficulty?: string } | null;
+  effective_weight?: number;
+  explanation_status?: string;
 };
 
 export const problemsAPI = {

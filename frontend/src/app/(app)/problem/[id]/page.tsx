@@ -17,7 +17,7 @@ import { CONCEPT_BY_ID, type ConceptId } from '@/data/concepts';
 import HintsPanel from '@/components/adapt/HintsPanel';
 import ExplanationPanel, { type Submission } from '@/components/adapt/ExplanationPanel';
 import SubmissionsList from '@/components/adapt/SubmissionsList';
-import { problemsAPI, API_ENABLED, ApiError, ApiOffline } from '@/lib/api';
+import { problemsAPI, API_ENABLED, ApiError, ApiOffline, type SubmitResponse } from '@/lib/api';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
@@ -153,6 +153,7 @@ export default function ProblemPage() {
   const [timeOnTask, setTimeOnTask] = useState(0);
   const [hintsRevealed, setHintsRevealed] = useState<('nudge'|'scaffold'|'near_solution')[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [lastResult, setLastResult] = useState<SubmitResponse | null>(null);
   const latest = submissions[0];
   useEffect(() => {
     const t = setInterval(() => setTimeOnTask((s) => s + 1), 1000);
@@ -297,6 +298,7 @@ export default function ProblemPage() {
         language: lang,
       });
       toast.dismiss(t);
+      setLastResult(res);
       const sub: Submission = {
         id: res.event_id,
         at: Date.now(),
@@ -551,7 +553,93 @@ export default function ProblemPage() {
                     </div>
                   ))}
                 </>
-              ) : conBody}
+              ) : (
+                <>
+                  {conBody}
+                  {/* ── result panel: test dots + mastery gain ── */}
+                  {lastResult && (() => {
+                    const passed = lastResult.test_cases_passed;
+                    const total = lastResult.test_cases_total;
+                    const isAccepted = lastResult.verdict === 'accepted';
+                    const delta = lastResult.mastery_delta ?? 0;
+                    const conceptTag = problem.concept;
+                    const afterMastery = lastResult.mastery?.[conceptTag];
+                    const showDots = typeof total === 'number' && typeof passed === 'number' && total <= 24;
+                    const showCount = typeof total === 'number' && typeof passed === 'number' && total > 24;
+                    const np = lastResult.next_problem;
+
+                    return (
+                      <div className="wr-panel">
+                        {/* verdict header */}
+                        <div className={`wr-verdict ${isAccepted ? 'ok' : 'fail'}`}>
+                          {isAccepted ? <Check size={16} /> : <X size={16} />}
+                          <span>{isAccepted ? 'Accepted' : (VERDICT_UI[lastResult.verdict] ?? lastResult.verdict)}</span>
+                          {typeof passed === 'number' && typeof total === 'number' && (
+                            <span className="wr-counts">{passed} of {total} tests passed</span>
+                          )}
+                        </div>
+
+                        {/* test dots */}
+                        {showDots && (
+                          <div className="wr-dots" role="img" aria-label={`${passed} of ${total} tests passed`}>
+                            {Array.from({ length: total! }, (_, i) => (
+                              <span key={i} className={`wr-dot ${i < passed! ? 'ok' : ''}`} style={{ '--i': i } as React.CSSProperties} />
+                            ))}
+                          </div>
+                        )}
+                        {showCount && (
+                          <div className="wr-dot-count">{passed} / {total} tests</div>
+                        )}
+
+                        {/* mastery gain (accepted + delta > 0) */}
+                        {isAccepted && delta > 0 && typeof afterMastery === 'number' && (
+                          <div className="wr-gain">
+                            <div className="wr-ring-wrap">
+                              <svg className="wr-ring" viewBox="0 0 44 44" width="68" height="68">
+                                <defs>
+                                  <linearGradient id="wr-rg" x1="0" y1="0" x2="1" y2="1">
+                                    <stop offset="0%" stopColor="var(--blue)" />
+                                    <stop offset="100%" stopColor="var(--accent)" />
+                                  </linearGradient>
+                                </defs>
+                                <circle cx="22" cy="22" r="18" fill="none" stroke="var(--bg-sf4)" strokeWidth="4" />
+                                <circle cx="22" cy="22" r="18" fill="none" stroke="url(#wr-rg)" strokeWidth="4"
+                                  strokeLinecap="round" pathLength="100"
+                                  strokeDasharray="100"
+                                  strokeDashoffset={100 - afterMastery * 100}
+                                  style={{ transform: 'rotate(-90deg)', transformOrigin: 'center', transition: 'stroke-dashoffset 1.2s var(--ease)' }}
+                                />
+                              </svg>
+                              <b className="wr-ring-pct">{Math.round(afterMastery * 100)}%</b>
+                            </div>
+                            <div className="wr-gain-info">
+                              <b>{concept?.title ?? conceptTag}</b>
+                              <span className="wr-gain-delta">
+                                {Math.round((afterMastery - delta) * 100)}% → {Math.round(afterMastery * 100)}%
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* next problem or back to learn */}
+                        {isAccepted && (
+                          <div className="wr-next">
+                            {np?.id ? (
+                              <Link href={`/problem/${np.id}`} className="btn btn-primary wr-next-btn">
+                                Next problem{np.title ? `: ${np.title}` : ''}
+                              </Link>
+                            ) : (
+                              <Link href="/learn" className="btn btn-primary wr-next-btn">
+                                Back to learning
+                              </Link>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </>
+              )}
             </div>
           </div>
         </div>
