@@ -28,7 +28,7 @@ function ThemePreview({ theme }: { theme: 'dark' | 'light' | 'violet' }) {
   const palettes = {
     dark:   { bg: '#0A0C18', card: '#131629', ring: '#FFC53D', dot: '#8E97FF' },
     light:  { bg: '#F2F3F9', card: '#ffffff', ring: '#B07600', dot: '#4F5BE0' },
-    violet: { bg: '#000000', card: '#13131f', ring: '#8b7cff', dot: '#34d399' },
+    violet: { bg: '#0A0C18', card: '#131629', ring: '#8E97FF', dot: '#A7AEFF' },
   };
   const p = palettes[theme];
   const stroke = theme === 'light' ? '#DFE2F0' : 'rgba(150,160,255,.16)';
@@ -332,7 +332,7 @@ export default function SettingsPage() {
                     {([
                       { k: 'dark',   label: 'Dark',   sub: 'Near-black + warm amber' },
                       { k: 'light',  label: 'Light',  sub: 'Paper white + muted copper' },
-                      { k: 'violet', label: 'Violet', sub: 'Pure black + indigo accent' },
+                      { k: 'violet', label: 'Violet', sub: 'Night surfaces + Iris accent' },
                     ] as const).map(({ k, label, sub }) => (
                       <button
                         key={k}
