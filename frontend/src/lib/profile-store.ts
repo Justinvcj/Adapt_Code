@@ -42,7 +42,7 @@ const DEFAULT_PREFS: LearningPrefs = {
   hint_mode: 'standard',
   default_difficulty: 'adaptive',
   show_explanations: 'on_wrong',
-  theme: 'dark',
+  theme: 'light',
   reduced_motion: false,
 };
 
