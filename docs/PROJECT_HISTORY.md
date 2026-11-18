@@ -1452,6 +1452,57 @@ the actual backend response's `test_cases_passed/total` and `mastery` map
 (the offline simulator does not populate `lastResult` — the panel only shows
 when the real API responds).
 
+### Nov 18 (later) — Today page rebuild to match prototype, light theme default
+
+After the stage 3 work was verified, the user reviewed the app and strongly
+preferred the clean, light "Apple-like" layout of the static design prototype
+(`design/preview/index.html`, the Today section at lines 155-217) over the
+dark-first two-column layout the stage 2a build had shipped.
+
+**Light as default** (`9f3ba94`)
+
+`DEFAULT_PREFS.theme` in `lib/profile-store.ts` changed from `'dark'` to
+`'light'`. Existing users whose preference is already stored in localStorage are
+unaffected; new sessions and fresh browsers now start on the light theme.
+
+**Today page grid rebuild** (`9f3ba94`)
+
+`app/page.tsx` rewritten from the stage 2a two-column layout (`.land-main` +
+`ActivityRail` with daily-goal ring, 52-week heatmap, and 12-concept
+`ConceptRow` list) to a prototype-matching grid:
+
+- `.td-wrap` (max-width 1180 px), `.td-grid` (CSS grid `2fr 1fr`, collapses
+  at 860 px).
+- **Left column (`.td-c8`):** the existing `.ac-stage` card (unchanged), now
+  wrapped in `.ac-stage-body` for padding. "Start practising" and "Give me
+  something easier" CTAs link to `/learn`.
+- **Right column (`.td-c4 .td-stack`):** three stacked cards:
+  1. **Stats** — topics learned (of 12), problems solved, day streak.
+     Data sourced from `useLiveMastery()` and `useLiveStats()`.
+  2. **This week** — bar chart of daily submissions. Uses a seeded PRNG
+     (`seededWeek(42)`) for deterministic placeholder data until the backend
+     endpoint exists. Bars animate with `@keyframes td-grow` (`scaleY`),
+     respecting `prefers-reduced-motion`.
+  3. **Open topics** — top-5 weakest unlocked concepts, each a link to
+     `/mastery/<id>` with a `.ac-meter` progress bar and percentage.
+
+CSS added to `globals.css`: 25 new utility classes prefixed `td-` under a
+"Today page — prototype-matching grid layout" section, with an 860 px
+responsive breakpoint.
+
+Imports removed: `ActivityRail` (component still exists for future use).
+No new dependencies.
+
+**What is NOT yet implemented from the prototype's Today section:**
+- "Your route through [topic]" timeline strip (requires ordered problem
+  history the backend does not yet expose).
+- "Worth another look" section (requires tracking of failed problems and
+  drifting topics — deferred to roadmap R-phase work).
+
+**Verification:** `tsc --noEmit` and `next build` both pass clean. Reviewed
+in the dev server at 1280 px and 375 px (mobile) in light theme. The page
+renders correctly with the offline mock fallback (no `NEXT_PUBLIC_API_URL`).
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2054,8 +2105,8 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `49bf660` (2026-11-18, rebrand stage 3 — asset
-cleanup). The four commits `7b23ecf`–`49bf660` complete the rebrand. If
-extending this document, run
+**Last narrated commit:** `9f3ba94` (2026-11-18, Today page rebuild + light
+default). The five commits `7b23ecf`–`9f3ba94` complete rebrand stages 3
+and the subsequent Today page alignment. If extending this document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
