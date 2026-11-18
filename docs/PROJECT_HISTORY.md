@@ -1361,9 +1361,96 @@ in the new theme: Profile, Settings, Onboarding and the problem workspace.
 Verified with `tsc`, `next build`, and by viewing the landing page locally at
 desktop and phone width (demo interaction exercised; no horizontal overflow).
 
-**Still to do:** the workspace's result panel and mastery-gain moment, the
+**Still to do (at that point):** the workspace's result panel and mastery-gain moment, the
 Mastery catalogue layout, the `violet` theme, and deleting the unreferenced
-`public/logo.webp` and `public/logo-anim.mp4`.
+`public/logo.webp` and `public/logo-anim.mp4`. All four were completed the
+next day — see the "Nov 18" entry below.
+
+### Nov 18 — rebrand stage 3: workspace result, mastery catalogue, violet theme, asset cleanup
+
+The four remaining items from the stage 2b "still to do" list, completed in
+four commits (`7b23ecf`–`49bf660`).
+
+**1. Workspace result panel and mastery-gain moment** (`7b23ecf`)
+
+`SubmitResponse` in `lib/api.ts` widened to include the optional fields the
+backend already sends: `test_cases_passed`, `test_cases_total`, `mastery`
+(map of concept → probability after update), `next_problem` (object with
+`id`, `title`, `concept`, `difficulty`), `effective_weight`,
+`explanation_status`. No change to what the frontend *sends*.
+
+The console area in `app/(app)/problem/[id]/page.tsx` now renders a `.wr-panel`
+after the existing `conBody`:
+- **Verdict header:** "Accepted" or the UI verdict, plus "N of M tests passed"
+  when both counts exist.
+- **Test dots:** one `.wr-dot` per test up to `total`, the first `passed` dots
+  get the `.ok` class (Lumen-tinted). Animation: `acPop` staggered at 70 ms
+  (`--i`). Capped at 24 — beyond that, a plain count.
+- **Mastery-gain ring** (accepted + `mastery_delta > 0` + `mastery[concept]`
+  present): a 68×68 SVG ring (`stroke-dashoffset` transition, 1.2 s ease)
+  from `after - delta` to `after`, with the concept name and two percentages.
+  Uses `var(--blue)` → `var(--accent)` gradient, matching the prototype's
+  `#w-gain` ring.
+- **Next problem button:** links to `/problem/<id>` with the title when
+  `next_problem.id` exists; otherwise "Back to learning" → `/learn`.
+- Failed verdicts: untouched — the existing `ExplanationPanel` flow is kept.
+
+All animation respects `prefers-reduced-motion`. Focus-visible outline on the
+Next Problem button. Offline simulator still works (no `lastResult` → no panel
+shown).
+
+CSS added to `globals.css` under the "stage 3" banner: `.wr-panel`, `.wr-verdict`,
+`.wr-dots`, `.wr-dot`, `.wr-gain`, `.wr-ring-wrap`, `.wr-next-btn`, plus a
+`prefers-reduced-motion` block.
+
+**2. Mastery catalogue layout** (`e74978d`)
+
+`app/mastery/page.tsx` rewritten. The old flat grid of `.mast-tile` buttons is
+replaced by three groups of `.mc-row` links inside `.mc-rows` containers:
+- **In progress** (unlocked, mastery < 0.85): sorted weakest-first.
+- **Learned** (unlocked, mastery ≥ 0.85): icon gets accent tint.
+- **Locked**: shows missing prerequisites by name ("Needs X & Y"), action
+  button is disabled.
+
+Each group hidden when empty. Each row: icon, title, short description,
+`.ac-meter`, percentage, solved count, action link. Summary bar at top:
+three counts + link to `/graph`. Stagger with `.ac-rise` and `--i`.
+
+The 0.85 threshold is `MASTERY_THRESHOLD` from the backend (the backend's
+unlock threshold); the page import of `useLiveMastery` from `lib/live-data.ts`
+replaces the old inline API fetch and `MOCK_MASTERY` fallback.
+
+Responsive at 375 px: `.mc-row-meter` and `.mc-row-solved` hide on narrow
+screens; action buttons shrink.
+
+**3. Violet theme rework** (`73fb977`)
+
+`html[data-theme="violet"]` in `globals.css` replaced. The old palette (pure
+black #000, old purple #8b7cff, green #34d399) is gone. The new violet theme
+uses the **same Night backgrounds and indigo surfaces as dark** (`--bg:#0A0C18`,
+`--bg-sf:#131629`, etc.), with Iris `#8E97FF` as `--accent` (instead of Lumen
+`#FFC53D`). Every token the dark block defines is redefined:
+`--on-accent:#0A0C18`, `--glow:rgba(142,151,255,.45)`, `--accent-rgb:142,151,255`,
+`--accent-grad:linear-gradient(135deg,#A7AEFF,#8E97FF)`, `--easy:#A9AED0`,
+`--med:#8E97FF`, `--hard:#FF7B72`, `--solved:#8E97FF`, plus all `-bg` variants.
+
+`ThemePreview` in `settings/page.tsx` updated: swatch colours match the new
+tokens, description changed from "Pure black + indigo accent" to "Night
+surfaces + Iris accent". The theme key stays `violet`, so stored preferences
+are unbroken.
+
+**4. Unused asset removal** (`49bf660`)
+
+`frontend/public/logo.webp` and `frontend/public/logo-anim.mp4` deleted.
+Confirmed unreferenced by searching all of `frontend/src`, `frontend/public`,
+`README.md`, `docs/` and `assets/` — only historical mentions in this file.
+
+**Verification:** `tsc --noEmit` and `next build` both pass clean. Reviewed
+at 1280 px and 375 px in dark, light and violet themes by visual inspection
+in the dev server. What could **not** be verified without a live backend:
+the actual backend response's `test_cases_passed/total` and `mastery` map
+(the offline simulator does not populate `lastResult` — the panel only shows
+when the real API responds).
 
 ### A note on the git history itself: a rebase/split happened
 
@@ -1967,10 +2054,8 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `a8c7515` (2026-11-17, rebrand stage 2a), plus the
-stage-2b commit made on top of it the same day — see the three "Nov 17"
-entries above. If
-extending this
-document, run
+**Last narrated commit:** `49bf660` (2026-11-18, rebrand stage 3 — asset
+cleanup). The four commits `7b23ecf`–`49bf660` complete the rebrand. If
+extending this document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
