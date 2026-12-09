@@ -32,6 +32,23 @@ def _set_session_cookie(resp: JSONResponse, access_token: str) -> None:
         path="/",
     )
 
+def _clear_session_cookie(resp: JSONResponse) -> None:
+    """Clear the adaptcode_session cookie. Must pass the exact same
+    secure/samesite attributes _set_session_cookie used — browsers silently
+    ignore a Set-Cookie that tries to clear a Secure cookie without the
+    Secure attribute itself, so Response.delete_cookie()'s defaults
+    (secure=False, samesite='lax') never actually cleared the cookie in
+    production (secure=True, samesite='none'). Found 2026-12-09: logout
+    returned 200 and the browser kept the session fully valid afterward."""
+    is_prod = settings.ENV in {"production", "staging"}
+    resp.delete_cookie(
+        key="adaptcode_session",
+        path="/",
+        secure=is_prod,
+        httponly=True,
+        samesite="none" if is_prod else "lax",
+    )
+
 GENERIC_LOGIN_ERROR = HTTPException(status_code=401, detail="Invalid credentials.")
 
 @router.post("/register")
@@ -258,7 +275,7 @@ async def logout(response: Response, user: CurrentUser = Depends(get_current_use
     except Exception as e:
         pass
     resp = JSONResponse({"status": "success"})
-    resp.delete_cookie(key="adaptcode_session", path="/")
+    _clear_session_cookie(resp)
     return resp
 
 @router.get("/me")
@@ -389,7 +406,7 @@ async def delete_account(response: Response, user: CurrentUser = Depends(get_cur
     except Exception:
         pass
     resp = JSONResponse({"status": "success"})
-    resp.delete_cookie(key="adaptcode_session", path="/")
+    _clear_session_cookie(resp)
     return resp
 
 
