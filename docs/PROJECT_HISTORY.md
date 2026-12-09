@@ -2772,7 +2772,7 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** pending (2026-12-09, the design-pattern-problems
+**Last narrated commit:** `e3cb08a` (2026-12-09, the design-pattern-problems
 fix — the 4 LeetCode "Design"/"Concurrency"/"Iterator"-tagged rows plus 2
 more with the same root issue, found by cross-checking topic tags against
 multi-method `Solution` classes catalog-wide. `Serialize and Deserialize
