@@ -1989,6 +1989,100 @@ worst case, 6 copies pre-dedup): loads with its real title/description.
 Deployed via `gcloud builds submit --config=backend/cloudbuild.yaml .`
 (revision `adaptcode-backend-00047-ncp`, confirmed serving 100% of traffic).
 
+### Dec 9 (starter-mismatch) — the displayed Python/JS starter code didn't match what the grader executes, for the whole catalog
+
+Asked to fix the 31 titles the dedup pass had flagged as never upgraded to the
+modern format. While building their starter code by hand, comparing against
+an already-"good" row (`Two Sum`, `e5e0f853-…`) to match convention surfaced
+something much bigger: every one of the 442 already-modern rows had the same
+bug the 31 were about to be fixed into — a catalog-wide, pre-existing issue
+unrelated to the duplicate-rows cleanup.
+
+**The bug.** `piston.py`'s `wrap_code()` grades Python by instantiating
+`Solution()` and calling `.{function_name}(*args)`, and grades JavaScript by
+calling `{function_name}(...args)` directly — both read `function_name` from
+`starter_code._meta`. But `starter_code.python`/`.javascript` for literally
+every one of the 442 modern rows displayed the *old* pre-PR27 stdin-script
+scaffold instead (`def solve(lines): ...` / `function solve(lines) {...}`),
+which defines neither a `Solution` class nor a function matching
+`_meta.function_name`. Confirmed with SQL
+(`count(*) filter (where starter_code->>'python' like 'class Solution%')` →
+`0` of 442): a student who filled in exactly what was displayed and
+submitted in Python or JavaScript would hit `NameError: name 'Solution' is
+not defined` / `ReferenceError: {name} is not defined` on every single
+submission. Only Java/C++ happened to still work, because `wrap_code()`
+never wraps those two languages at all (`"Java / C++ harnessing is
+non-trivial — fall through unchanged for now"`) — the full standalone
+program already displayed for those *is* what Piston executes, so it's
+self-consistent regardless of `_meta`. My own "Accepted" verifications
+earlier today (Two Sum, Climbing Stairs) only passed because I wrote
+`class Solution` code myself from reading `piston.py` first, not because the
+starter shown matched — that masked rather than disproved this. Most likely
+cause: `generate_starters.py` (the pre-PR27 generator) ran again, after
+`seed_problems_from_db.py` had already set `_meta` and real per-language
+code, and its `.update()`-based write path overwrote all four languages'
+displayed code with its own heuristic scaffold without touching `_meta`.
+
+**A second, distinct bug layered on top of the first.** 55 of the 442 rows
+also had `_meta.function_name == "__init__"` — `problems_db/final_problems_db.json`'s
+own scraper (upstream of this repo) had picked up a preceding helper class's
+constructor (`TreeNode`/`ListNode`/`Node`) instead of the real `Solution`
+method, e.g. `Maximum Depth of Binary Tree` had `function_name: "__init__"`
+when the real method is `maxDepth`. These were unconditionally broken even
+before the mismatch above — wrapping `Solution().__init__(*args)` against
+code that doesn't even define a method by that name.
+
+**The fix**, `backend/scripts/fix_meta_starter_mismatch.py` (one-off,
+dry-run by default): for the 55, re-derived the real method name by
+regex-parsing each title's `code_snippets.python` `class Solution` body
+(skipping any `def __init__` picked up from a commented-out helper class) —
+all 55 resolved automatically, 0 unresolved. For all 442 (now with a correct
+`function_name`), regenerated `starter_code.python` (`class Solution: def
+{function_name}(self, {params}): ...`) and `.javascript` (`var {function_name}
+= function({params}) {...}`) to actually match `_meta`; `java`/`cpp` were
+left untouched since they already work. A `compile()` syntax check on every
+generated Python stub caught nothing (0 skipped). Verified live afterward:
+`Maximum Depth of Binary Tree` (one of the 55) now shows `def maxDepth(self,
+root)` and grades **Accepted** on a correct submission — previously
+impossible under any circumstances.
+
+**Known residual gap, not fixed.** A handful of the 55 (at least `Print in
+Order`, `Serialize and Deserialize Binary Tree`, `Populating Next Right
+Pointers in Each Node` I/II) are LeetCode "design" problems whose original
+test cases were never a simple input→output function call in the first
+place — the real LeetCode judge checks serialization round-trips or
+multi-method thread ordering, not a single return value, so their
+`test_cases` (inherited unchanged from `problems_db`) don't actually encode a
+checkable spec for a single-method harness. Fixing `function_name` makes
+these *resolvable* instead of guaranteed-broken, but doesn't make them
+correctly gradeable — that needs rewriting their test cases and problem
+framing entirely, out of scope here. Also cosmetic, not fixed: the reused
+`_generate_java`/`_generate_cpp` heuristic (for the 31's java/cpp, and
+already true catalog-wide) infers any `[`-prefixed output as `List<Integer>`
+regardless of actual element type, so a student solving e.g. `Three Sum`
+(`List<List<Integer>>`) or `Reverse String` (`List<String>`) in Java/C++ must
+change the stub's declared return type to compile — a pre-existing generator
+limitation, not something this pass introduced or could fix without a larger
+rework of that shared generator.
+
+**The 31 never-upgraded titles**, fixed in the same pass: hand-picked
+`function_name`/`parameters` per title (e.g. `Two Sum`-style `Max of Three` →
+`maxOfThree(a, b, c)`), reshaped each row's existing 3 test cases from the old
+comma-joined-literal format into one `json.dumps`-encoded arg per stdin line
+(via `ast.literal_eval` on the old input/output strings, so `None`→`null`,
+`True`/`False`→`true`/`false`, bare words like `Fizz`→`"Fizz"`, exactly
+matching the convention already used by the other 442 rows), and built all
+four language starters (python/js by hand in the matching style; java/cpp by
+reusing `_generate_java`/`_generate_cpp` forced to `input_type="multiline"`,
+which is exactly what the new per-line test case format is). Verified live:
+`Sum of N` (new row) and `Maximum Depth of Binary Tree` (`__init__` fix)
+both graded **Accepted** from exactly their displayed starter stub.
+
+Final state: `473/473` rows have `starter_code._meta`, `473/473` have
+`starter_code.python` in `class Solution:` form, `0` rows still have
+`function_name == "__init__"`. Commit `adb4290` is the tip this entry
+narrates from; the actual fix landed in the commit right after it.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2597,16 +2691,19 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `9acf63d` (2026-12-09, the `public.problems` dedup —
-959 rows collapsed to 473, one per title, re-pointing the real student
-history that referenced a deleted duplicate rather than orphaning it, plus a
-`.order("created_at")` determinism fix for `_build_slug_map()`. Deployed and
-verified live, revision `adaptcode-backend-00047-ncp`. See the "Dec 9
-(dedup)" entry above for the full writeup, including catching the exact
-pre-fix non-determinism bug live via the slug cache's 5-minute TTL. Still
-open and *not* fixed: 31 of the 473 titles were never upgraded to the modern
-`starter_code._meta` format at all — a separate, smaller gap, noted in that
-same entry).
+**Last narrated commit:** pending (2026-12-09, the catalog-wide starter-code
+fix — all 442 modern rows' `starter_code.python`/`.javascript` regenerated to
+actually match their own `_meta.function_name`, 55 of those with a wrong
+`function_name` ("__init__") corrected first, and the 31 never-upgraded
+titles built from scratch with full `_meta` + reshaped test cases + all four
+language starters. `473/473` rows now self-consistent with the grading
+harness. See the "Dec 9 (starter-mismatch)" entry above for the full
+writeup, including the residual gap this did *not* fix — a handful of
+LeetCode "design" problems (`Print in Order`, `Serialize and Deserialize
+Binary Tree`, etc.) whose test cases were never a simple function-call spec
+to begin with. The prior entry, "Dec 9 (dedup)" (commit `9acf63d`), is the
+`public.problems` row-count dedup (959→473) and the `_build_slug_map()`
+determinism fix, deployed as revision `adaptcode-backend-00047-ncp`).
 If extending this
 document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
