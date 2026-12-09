@@ -456,6 +456,17 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
 @router.get("/explanation/{event_id}")
 async def get_explanation_status(event_id: str, user: CurrentUser = Depends(get_current_user)):
     user_id = user.user_id
+    try:
+        _uuid.UUID(event_id)
+    except ValueError:
+        # Not a real event_id (e.g. the frontend's offline-fallback path uses
+        # a client-side Date.now() timestamp as a placeholder id when the real
+        # /api/submit call failed) — a malformed id crashed this with an
+        # unhandled "invalid input syntax for type uuid" 500 (found 2026-12-09
+        # while investigating why this endpoint's polling loop filled Cloud
+        # Run logs with 500s). Report "pending" instead of raising, same as
+        # the real-but-not-yet-written-row case below.
+        return {"status": "pending"}
     supabase = get_supabase_user(user.jwt)
     res = supabase.table("explanations").select("*").eq("session_event_id", event_id).execute()
     if not res.data:
