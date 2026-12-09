@@ -1987,6 +1987,7 @@ expired and rebuilt — the exact non-determinism window Finding E described,
 caught mid-incident rather than inferred. Also spot-checked N-Queens (the
 worst case, 6 copies pre-dedup): loads with its real title/description.
 Deployed via `gcloud builds submit --config=backend/cloudbuild.yaml .`
+(revision `adaptcode-backend-00047-ncp`, confirmed serving 100% of traffic).
 
 ### A note on the git history itself: a rebase/split happened
 
@@ -2596,15 +2597,16 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `81f6192` (2026-12-09, the sign-out cookie-clearing
-fix — the last of a chain of bugs found and fixed via live end-to-end browser
-QA: cross-user admin-client session leak, missing `problems` RLS policy
-(the most severe — it 404'd every real submission), a 500 on a malformed
-explanation-poll id, and this cookie fix. All deployed and verified live,
-revision `adaptcode-backend-00046-77f`. See the "Dec 9 (night)" entry above
-for the full chain. Still open and *not* fixed: `public.problems` holds 959
-rows for 473 intended problems — hundreds of duplicate-titled rows with
-inconsistent test harnesses — flagged there as a separate data-cleanup task).
+**Last narrated commit:** `9acf63d` (2026-12-09, the `public.problems` dedup —
+959 rows collapsed to 473, one per title, re-pointing the real student
+history that referenced a deleted duplicate rather than orphaning it, plus a
+`.order("created_at")` determinism fix for `_build_slug_map()`. Deployed and
+verified live, revision `adaptcode-backend-00047-ncp`. See the "Dec 9
+(dedup)" entry above for the full writeup, including catching the exact
+pre-fix non-determinism bug live via the slug cache's 5-minute TTL. Still
+open and *not* fixed: 31 of the 473 titles were never upgraded to the modern
+`starter_code._meta` format at all — a separate, smaller gap, noted in that
+same entry).
 If extending this
 document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
