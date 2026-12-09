@@ -2264,8 +2264,9 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `8ec7e27` (2026-12-09, register()'s users-table
-insert fix — not yet deployed to production, see the "Dec 9 (later)" entry
-above). If extending this document, run
+**Last narrated commit:** `1f69b43` (2026-12-09, sentry-sdk pin fix that
+unblocked deploying register()'s users-table insert fix — both are live in
+production, see the "Dec 9 (later)" entry above). If extending this
+document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
