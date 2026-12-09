@@ -1503,6 +1503,59 @@ No new dependencies.
 in the dev server at 1280 px and 375 px (mobile) in light theme. The page
 renders correctly with the offline mock fallback (no `NEXT_PUBLIC_API_URL`).
 
+### Dec 9 — the Nov 12 CORS fix had silently regressed; register/login were broken in prod for weeks
+
+The user reported being unable to register at all via the production link. Investigation
+(browser console against the live site) showed the exact same symptom the Nov 12 entry
+in `SECURITY.md` claims was fixed: every `/api/*` fetch from `https://adapt-code.vercel.app`
+was blocked by the browser with `No 'Access-Control-Allow-Origin' header is present`,
+including the preflight for `POST /api/auth/register`.
+
+**Root cause: the Nov 12 fix was never actually fixed — it was patched around.**
+`87aae62` (Nov 12) recorded that Cloud Run's `FRONTEND_URL` had been corrected by hand,
+directly on the running revision, via `gcloud run services update`
+(revision `adaptcode-backend-00026-wnd`). It did **not** touch
+`backend/cloudbuild.yaml`, whose `_FRONTEND_URL` substitution default was, and
+remained, the no-dash `https://adaptcode.vercel.app` — a domain that returns Vercel's
+own `404: DEPLOYMENT_NOT_FOUND` page, because the real alias is `adapt-code.vercel.app`
+(with the dash; this is also why the link the user was given 404'd outright, a separate
+but related symptom).
+
+Every one of the 9 backend commits since Nov 12 (`7bb0a96`, `a5bb395`, `b6fa85a`,
+`f0e490e`, `ed60214`, `e7a6869`, `bf363be`, `7343a85`, `3f1111f`, `01bda25`) re-triggers
+Cloud Build, and the `deploy` step's `--update-env-vars=...,FRONTEND_URL=${_FRONTEND_URL},...`
+(`backend/cloudbuild.yaml:67`) re-applied the stale no-dash default on every single one of
+those deploys — silently re-breaking the manual fix each time. Confirmed directly:
+`gcloud run services describe adaptcode-backend --region=asia-southeast1` showed the live
+revision's `FRONTEND_URL` was still `https://adaptcode.vercel.app` moments before the fix
+below was applied. This means the app has effectively been CORS-broken in production since
+whichever backend commit first redeployed after Nov 12 — i.e. most or all of the "Phase 8 →
+Phase B" wiring claimed as verified in production was, in practice, unreachable from the
+real frontend origin the whole time.
+
+**The actual fix** (this entry; not yet a numbered commit at time of writing):
+- `backend/cloudbuild.yaml` — `_FRONTEND_URL` default corrected to
+  `https://adapt-code.vercel.app` (the one true alias; the old no-dash form isn't kept
+  around since it doesn't resolve to anything, so there's no reason to CORS-allow it).
+- Applied immediately to the live service with
+  `gcloud run services update adaptcode-backend --region=asia-southeast1 --update-env-vars=FRONTEND_URL=https://adapt-code.vercel.app`
+  (revision `adaptcode-backend-00040-545`) so the fix didn't have to wait for the next
+  backend push.
+- **Verified end-to-end**, not just by reading headers: a direct `curl -X OPTIONS` preflight
+  against `/api/auth/register` with `Origin: https://adapt-code.vercel.app` now returns
+  `access-control-allow-origin: https://adapt-code.vercel.app` and
+  `access-control-allow-credentials: true`; a real `POST /api/auth/register` with that
+  origin returns `200 {"status":"success", ...}`; and the live signup form at
+  `https://adapt-code.vercel.app/login?mode=signup` was exercised directly in a browser and
+  no longer shows the "Network error — try again" toast.
+
+**Lesson (extends Part 8 #9 — verify against the live deployed system, not just a local
+test):** a fix applied directly to a running cloud resource, without the change also
+landing in the IaC/deploy config that produced that resource, is not a fix — it's a timer
+counting down to the next deploy. If the Nov 12 entry had included the one-line
+`cloudbuild.yaml` diff instead of only noting the revision ID the manual fix was applied
+to, this would not have recurred silently for a month.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -1846,7 +1899,13 @@ Supabase's own design) — and routes every write through FastAPI.
 
 - Interactive API docs return 404 in production (`backend/app/main.py`).
 - CORS is a comma-separated allowlist plus a strict regex for Vercel previews; a
-  non-HTTPS origin fails an assertion in prod/staging.
+  non-HTTPS origin fails an assertion in prod/staging. **Caution:** the allowlist
+  value lives both in code (`backend/app/main.py`, reading `FRONTEND_URL`) and in
+  the Cloud Build deploy config's default (`backend/cloudbuild.yaml`'s
+  `_FRONTEND_URL`) — the Dec 9 entry above is a case study in why a hotfix applied
+  only to the live Cloud Run revision and not to `cloudbuild.yaml` will silently
+  revert on the next deploy. Treat `cloudbuild.yaml` as the source of truth, not
+  whatever `gcloud run services describe` currently shows.
 - Session cookie is `httpOnly`, `secure`, `SameSite=strict`; a CSRF token is issued
   separately (`backend/app/routers/auth.py`).
 - Standard security headers everywhere: `X-Content-Type-Options`,

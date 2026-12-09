@@ -10,7 +10,8 @@
 #   _REGION           e.g. asia-southeast1
 #   _REPO             Artifact Registry repo name, e.g. adaptcode
 #   _SERVICE          Cloud Run service name, e.g. adaptcode-backend
-#   _FRONTEND_URL     e.g. https://adaptcode.vercel.app
+#   _FRONTEND_URL     e.g. https://adapt-code.vercel.app (note the dash —
+#                     that's the real Vercel alias; the no-dash form 404s)
 #
 # Required secrets in Secret Manager (same names as the env vars):
 #   SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_KEY,
@@ -20,7 +21,7 @@ substitutions:
   _REGION: asia-southeast1
   _REPO: adaptcode
   _SERVICE: adaptcode-backend
-  _FRONTEND_URL: https://adaptcode.vercel.app
+  _FRONTEND_URL: https://adapt-code.vercel.app
   _TAG: latest
 
 options:
