@@ -45,24 +45,33 @@ async def register(request: Request, req: RegisterRequest) -> Dict[str, Any]:
             detail="CAPTCHA verification failed. Please refresh the page and try again.",
         )
     try:
-        supabase = get_supabase_admin()
-        res = supabase.auth.sign_up({
+        # Fresh, session-less client for the sign-up call itself. Using the
+        # shared get_supabase_admin() singleton here would work for THIS
+        # request but would permanently swap that singleton's identity to
+        # this new user for every other request that lands on this same
+        # warm Cloud Run instance afterward (see new_supabase_admin()'s
+        # docstring) — found 2026-12-09 while auditing for the same class of
+        # bug that broke register_user above. _confirm_user_exists() in
+        # dependencies.py runs on every authenticated request via the shared
+        # singleton; under users' RLS policy (auth.uid() = user_id) it would
+        # return zero rows for any user OTHER than whoever signed up/in most
+        # recently on that instance, forcing random "Account no longer
+        # exists" 401s on totally unrelated users.
+        res = new_supabase_admin().auth.sign_up({
             "email": req.email,
             "password": req.password
         })
-        
+
         if res.user:
             user_id = res.user.id
             # Try the register_user RPC; if it fails (missing RPC, schema drift, etc.)
             # fall back to a plain upsert on the users table so the account still gets a profile row.
             # Previously a failed RPC rolled back the auth user, which left register silently broken.
-            # `supabase` just ran auth.sign_up(), which persists the new user's
-            # own session into this shared client — any .rpc()/.table() call
-            # made on it from here on runs as `authenticated` (that user), not
+            # A second, separate fresh client here (rather than reusing the one
+            # sign_up() just ran on) — any .rpc()/.table() call on a client that
+            # just ran auth.sign_up() runs as `authenticated` (that user), not
             # `service_role`, and fails with "permission denied" against
-            # anything only service_role can touch. Use a fresh, session-less
-            # admin client (same fix as new_supabase_admin() already applies
-            # to audit writes) for the profile-row insert.
+            # anything only service_role can touch.
             admin = new_supabase_admin()
             rpc_ok = False
             try:
@@ -114,8 +123,11 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
     # 1) authenticate — this is the only part that MUST succeed
     auth_failed = False
     try:
-        supabase = get_supabase_admin()
-        res = supabase.auth.sign_in_with_password({"email": req.email, "password": req.password})
+        # Fresh, session-less client — see the matching comment in register()
+        # above. Signing in on the shared get_supabase_admin() singleton would
+        # swap its identity to this user for every other request on this
+        # Cloud Run instance until the next login/register overwrites it.
+        res = new_supabase_admin().auth.sign_in_with_password({"email": req.email, "password": req.password})
         if not getattr(res, "session", None) or not getattr(res, "user", None):
             auth_failed = True
     except Exception:
@@ -136,7 +148,7 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
     display_name = "User"
     is_pro = False
     try:
-        user_record = supabase.table("users").select("display_name, is_pro").eq("user_id", user_id).execute()
+        user_record = new_supabase_admin().table("users").select("display_name, is_pro").eq("user_id", user_id).execute()
         if user_record.data:
             display_name = user_record.data[0].get("display_name") or "User"
             is_pro = bool(user_record.data[0].get("is_pro", False))
@@ -238,8 +250,10 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
 @router.post("/logout")
 async def logout(response: Response, user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
     try:
-        supabase = get_supabase_admin()
-        supabase.auth.sign_out(user.jwt)
+        # Same reason as register()/login(): never sign in/out on the shared
+        # get_supabase_admin() singleton — it would swap its identity for
+        # every other request on this instance.
+        new_supabase_admin().auth.sign_out(user.jwt)
         audit_log("logout", actor=user.user_id)
     except Exception as e:
         pass

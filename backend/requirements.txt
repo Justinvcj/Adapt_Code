@@ -1,16 +1,24 @@
-fastapi>=0.110.0
-uvicorn[standard]>=0.30.0
-pydantic>=2.7.0
-pydantic-settings>=2.2.0
-httpx>=0.27.0
-socksio>=1.0.0
-slowapi>=0.1.9
-numpy>=1.26.0,<2.5.0
-supabase>=2.4.0
-email-validator>=2.1.0
-psycopg2-binary>=2.9.13
-python-jose[cryptography]>=3.5.0
-python-dotenv>=1.0.0
-pytest>=8.0.0
-pytest-asyncio>=0.23.0
+# All pins below are exact (==), not floors. The Dec 9 2026 sentry-sdk incident
+# (unpinned floor resolved a newer release on a fresh Docker build that removed
+# two kwargs this app used, crashing every new Cloud Run revision on startup)
+# showed a floor-only requirements file lets any future `docker build` silently
+# pull a breaking release. Exact pins make a dependency bump a deliberate,
+# reviewed change instead of something that happens automatically on redeploy.
+# Versions below are each package's latest release with a cp311 (Python 3.11,
+# matching backend/Dockerfile's python:3.11-slim) wheel as of 2026-12-09.
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+httpx==0.29.0
+socksio==1.0.0
+slowapi==0.1.10
+numpy==2.2.6
+supabase==2.31.0
+email-validator==2.4.0
+psycopg2-binary==2.9.13
+python-jose[cryptography]==3.5.0
+python-dotenv==1.2.4
+pytest==9.2.0
+pytest-asyncio==1.5.0
 sentry-sdk[fastapi]==2.74.0
