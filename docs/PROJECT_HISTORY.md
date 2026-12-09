@@ -1656,6 +1656,99 @@ not a metric, not even the dev-mode response — distinguished "signup worked en
 from "signup created an orphaned Auth user with no profile," for what was apparently every
 single signup. A caught exception still needs a signal that survives past the request.
 
+### Dec 9 (evening) — a full backend bug audit: a cross-user session-identity leak, a missing table, and every dependency pinned
+
+Prompted by the owner asking to "find all such bugs that do exist in the system, there
+should be none left" after the two register()/login() incidents above, rather than wait
+for the next symptom this was a deliberate static audit of every router and service file
+in `backend/app/`, cross-checked against the live Supabase schema (`information_schema`,
+`pg_policies`) rather than against `schema.sql`, which had already drifted from the real
+database once this session (see the `hashed_password` incident above).
+
+**Finding 1 — the two register()/login() fixes from earlier today didn't go far enough; the
+shared admin client's identity leak was still live.** `get_supabase_admin()`
+(`backend/app/core/database.py`) is a **module-level singleton** (`_admin_client`) — one
+instance per Cloud Run process, reused across every request from every user for the
+life of that warm instance. Both `register()` and `login()` were still calling
+`.auth.sign_up()` / `.auth.sign_in_with_password()` **directly on that shared singleton**
+(the earlier fix only changed what ran *after* sign-up/sign-in, not the sign-up/sign-in
+call itself). Per `database.py`'s own comment, "supabase-py persists auth sessions across
+every client instance by default" — so the moment any user registered or logged in, the
+*shared* singleton's identity permanently became that user (role `authenticated`, not
+`service_role`) for every other caller of `get_supabase_admin()` on that instance, until
+the next login/register overwrote it again.
+
+This matters because `_confirm_user_exists()` (`backend/app/core/dependencies.py`) calls
+`get_supabase_admin().table("users").select(...)` on **every single authenticated
+request** via `get_current_user`. Confirmed via `pg_policies` that `public.users` has
+`CREATE POLICY "Users can only select their own profile" ... USING (auth.uid() = user_id)`
+— a `service_role` key bypasses RLS entirely, but once the shared client's Authorization
+header carries a *different* user's access token instead of the service key, PostgREST
+evaluates the query as that other user, and `auth.uid() = user_id` is false for anyone
+else's `user_id`. Net effect: **any time two different users' login/register/`_confirm_user_exists`
+calls landed on the same warm instance, the second user to be checked would get zero rows
+back and a `401 "Account no longer exists"` — a random, intermittent, completely
+innocent-looking logout caused entirely by unrelated traffic from a different user.**
+`logout()`'s `supabase.auth.sign_out(user.jwt)` had the identical problem in the other
+direction (signing the shared singleton *out* for whoever next reused it). This explains
+the kind of flaky "sometimes it just doesn't let me in" symptom that's hard to reproduce
+on demand — it depends on which other users happened to hit the same instance recently.
+
+**Fix** (`a8f28f1`): `register()`, `login()`, and `logout()` now call
+`new_supabase_admin()` — a throwaway, `persist_session=False` client — for the
+sign-up/sign-in/sign-out call itself, not just for what runs afterward. The shared
+singleton returned by `get_supabase_admin()` is never touched by an `.auth.*` call
+anywhere in the codebase anymore (verified by grepping for `sign_in_with_password`,
+`sign_up(`, `sign_out(` across `app/`), so it stays `service_role` for its entire
+process lifetime. Every other one of the ~30 `get_supabase_admin()` call sites across the
+other nine routers was already safe *given* that invariant — the bug was specifically the
+three places that broke it.
+
+**Finding 2 — `bkt_params`, the per-concept Bayesian Knowledge Tracing calibration table,
+has never existed in the live database.** `backend/app/services/bkt.py`'s
+`get_bkt_params(concept)` queries `supabase.table("bkt_params").select("*").eq("concept_tag",
+concept)`, wrapped in a bare `except Exception: pass` that falls back to one hardcoded
+global default (`L0=0.30, p_T=0.12, p_G=0.20, p_S=0.10`) for every concept. `schema.sql`
+defines `CREATE TABLE IF NOT EXISTS bkt_params (...)`, but `information_schema.tables`
+against the live Adapt_Code Supabase project shows no such table — it was apparently
+never actually created there (no migration in `backend/migrations/` references it
+either), only ever written into `schema.sql` as design intent. Because the exception is
+swallowed silently, this has never thrown a visible error anywhere: every one of the 12
+concepts (`arrays`, `backtracking`, `basic_syntax`, `binary_search`,
+`dynamic_programming`, `hashing`, `loops`, `recursion`, `sliding_window`, `strings`,
+`trees`, `two_pointers`) has always used identical BKT parameters, silently defeating the
+"per-concept calibration" the schema and the algorithm design (Part 4 above) call for.
+**Not yet fixed** — creating the table is a database schema change, and Claude Code's
+own auto-mode classifier declined to run `apply_migration` without the owner's explicit
+say-so (consistent with this file's "no migrations against the production project
+without confirmation" guardrail, even though in this case it's additive-only DDL plus
+seed rows, not destructive). The ready-to-run migration (`CREATE TABLE IF NOT EXISTS
+bkt_params ...` + 12 seed rows at today's global defaults, RLS-enabled, public-read /
+service-role-write) is prepared but not applied as of this entry.
+
+**Everything else checked and found clean:** every `.table("...")` call across
+`app/routers/*.py` and `app/services/*.py` was cross-referenced against
+`information_schema.columns` for the actual live tables (`users`, `sessions`,
+`session_events`, `mastery_scores`, `active_problem_state`, `agent_state`, `explanations`,
+`problems`, `login_attempts`) — no other stale table or column name found. (`agent_params`
+exists in the database with an `a_matrix`/`b_vector`/`action_name` shape but is never
+referenced by any code — a dead table, not a bug, probably a leftover from an earlier
+LinUCB schema design before it became the single-row `agent_state.a_matrices`/`b_vectors`
+JSON blob the roadmap audit already flagged.)
+
+**`backend/requirements.txt` is now pinned exactly, every line, not just `sentry-sdk`.**
+With Docker Desktop unavailable locally, each pin was resolved with
+`pip download --no-deps --python-version 3.11 --platform manylinux2014_x86_64
+--implementation cp --abi cp311 --only-binary=:all:` against the original floor
+constraints — i.e., the exact wheel a fresh `docker build` against
+`backend/Dockerfile`'s `python:3.11-slim` would resolve today — rather than guessed or
+copied from a local Windows/Python-3.14 install (which, concretely, resolves `numpy` to
+`2.4.6`, a release with no `cp311` wheel at all; pinning that value would have broken the
+next build outright). `supabase` was deliberately held at `2.31.0` — the version already
+confirmed working end-to-end by this session's live verification — rather than bumped to
+the `2.34.1` now available, to avoid introducing an unverified client-library change on
+top of two already-fixed auth bugs in the same deploy.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2264,9 +2357,11 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `1f69b43` (2026-12-09, sentry-sdk pin fix that
-unblocked deploying register()'s users-table insert fix — both are live in
-production, see the "Dec 9 (later)" entry above). If extending this
+**Last narrated commit:** `a8f28f1` (2026-12-09, the cross-user admin-client
+session leak fix + exact pins across all of requirements.txt — committed and
+pushed; not yet deployed to production as of this entry, see the "Dec 9
+(evening)" entry above for why, and the still-missing `bkt_params` table
+which needs the owner's go-ahead to create). If extending this
 document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
