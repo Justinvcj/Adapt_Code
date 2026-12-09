@@ -88,10 +88,16 @@ def _slugify(s: str) -> str:
     return s.strip("-")
 
 def _build_slug_map() -> dict:
-    """Pull every problem's (problem_id, title) once and build a slug→id map."""
+    """Pull every problem's (problem_id, title) once and build a slug→id map.
+
+    Ordered by created_at so that if a duplicate-titled row ever reappears
+    (the Dec 9 2026 dedup cleaned up 486 such rows — see
+    docs/PROJECT_HISTORY.md), resolution is at least deterministic (oldest
+    row wins) instead of depending on Postgres's unordered scan order.
+    """
     admin = get_supabase_admin()
     try:
-        rows = admin.table("problems").select("problem_id,title").execute().data or []
+        rows = admin.table("problems").select("problem_id,title").order("created_at").execute().data or []
     except Exception:
         return {}
     m: dict = {}
