@@ -2164,8 +2164,7 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `9f3ba94` (2026-11-18, Today page rebuild + light
-default). The five commits `7b23ecf`–`9f3ba94` complete rebrand stages 3
-and the subsequent Today page alignment. If extending this document, run
+**Last narrated commit:** `05cfbe2` (2026-12-09, cloudbuild.yaml CORS
+regression fix). If extending this document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
