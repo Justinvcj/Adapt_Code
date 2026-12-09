@@ -1749,6 +1749,162 @@ confirmed working end-to-end by this session's live verification — rather than
 the `2.34.1` now available, to avoid introducing an unverified client-library change on
 top of two already-fixed auth bugs in the same deploy.
 
+### Dec 9 (night) — live end-to-end QA against the production fixes: three more real bugs, one severe, plus a large data-integrity issue to scope separately
+
+Once the session-leak and `bkt_params` fixes above were deployed, the owner asked
+for a genuine end-to-end test — a real signup, a real submission, and every
+button clicked, "as a real human would," rather than trusting the earlier
+curl-based verification alone. That test surfaced a chain of further bugs,
+each one uncovering the next.
+
+**A full signup → submit → grade cycle, done for real in the browser (not curl).**
+A fresh account (`adaptcode-qa-20261209a@example.com`) registered, auto-signed-in,
+and landed on the authenticated dashboard immediately — the session-leak fix from
+earlier today held up correctly. Writing and submitting a textbook-correct Two Sum
+solution then showed "Wrong Answer," then on a retry "Runtime Error," with the
+Explanation tab's generic per-concept boilerplate copy rather than anything
+Gemini-generated. That was itself a clue: `ExplanationPanel.tsx`'s teaching text is
+a static fallback shown whenever `gemini.status !== 'completed'` — correct by
+design, but a strong hint the underlying submission hadn't actually gone where it
+should have.
+
+**Finding A (the proximate symptom) — `POST /api/submit` 404'd, so the frontend
+silently substituted a client-side coin-flip fake grade.** `read_network_requests`
+doesn't capture cross-origin `fetch()` calls in this browser tool, so the first
+sign of trouble was `read_console_messages` showing a CORS error on
+`GET /api/explanation/<a 13-digit number>` — not a real UUID. Reading
+`frontend/src/app/(app)/problem/[id]/page.tsx`'s `submitCode()` explains why: any
+error from the real `problemsAPI.submit()` call that isn't `ApiOffline` or a 401
+falls into a catch-all branch that shows a "Grader unreachable — falling back to
+local check" toast and calls `simulateSubmission()` — a pure `Math.random()`
+verdict generator with `id: \`${Date.now()}\`` as a fake event id. This is
+intentional, documented behaviour (CLAUDE.md: "Keep offline fallback working...
+UI must still render with mocks... never crash the page"), and it never writes
+anything to the real backend, so no corrupted data results — but it also means a
+real backend error is indistinguishable, from the student's seat, from a correct
+"Wrong Answer," with only an easy-to-miss toast as the tell. Cloud Run's access
+log confirmed the real call: `POST /api/submit → 404`.
+
+**Finding B (the actual root cause, and the most severe bug found in this whole
+audit) — `public.problems` has had Row-Level Security enabled with *zero
+policies* defined on it.** `pg_policies` returned no rows for `problems`, while
+`pg_class.relrowsecurity` showed `true`. In Postgres, RLS enabled with no
+policies denies every row to every role except the table owner and
+`service_role` (which bypasses RLS entirely) — so any query made through
+`get_supabase_user(jwt)` (the end user's own JWT, role `authenticated`), which is
+how nearly every read of `problems` in `backend/app/routers/problems.py` is done
+(`get_problem`, `get_unsolved_problem`, the `/api/potd` endpoint, and more),
+**always returned zero rows, for any problem, for any real user.** `get_problem()`
+turns an empty result into `HTTPException(404, "Problem not found")` — exactly
+the 404 observed. This table most likely picked up `ENABLE ROW LEVEL SECURITY`
+during the Nov 11-12 security hardening sprint (CLAUDE.md: "RLS enabled on
+`audit_log`/`system_failures`/`problems`") without ever getting a matching
+policy, because admin.py's own problem management already uses
+`get_supabase_admin()` (service_role, bypasses RLS) and so never surfaced the
+gap in testing. **Practically, this means real production submissions have
+likely never reached the actual Piston/BKT/LinUCB pipeline at all since that
+security sprint** — every one would 404 and silently fall back to the fake
+client-side grader described in Finding A. **Fixed** (migration
+`009_add_problems_select_policy`, applied with the owner's explicit sign-off):
+a single additive `FOR SELECT TO public USING (true)` policy. Problems are
+non-sensitive, read-only catalog content with no per-user data, so public
+readability is safe; no write policy was added, so `authenticated`/`anon` still
+cannot insert/update/delete (the admin router's writes are unaffected either way,
+since `service_role` bypasses RLS regardless of policies). Re-submitting the
+same correct Two Sum solution afterward reached the real grader
+(`POST /api/submit → 200`, confirmed via a new `session_events` row) for the
+first time in this investigation.
+
+**Finding C — a secondary robustness bug the fake-grader's garbage id exposed.**
+`GET /api/explanation/{event_id}` ran `.eq("session_event_id", event_id)` with no
+input validation; a non-UUID `event_id` (like the fake grader's millisecond
+timestamp) makes PostgREST reject the query with "invalid input syntax for type
+uuid," an unhandled exception that crashes the request with an unhandled 500 —
+and a 500 from an uncaught exception reaches the browser *without* CORS headers
+(Starlette's `ServerErrorMiddleware` sits outside `CORSMiddleware` in the default
+stack, so a response that never makes it back through `CORSMiddleware` never gets
+the `Access-Control-Allow-Origin` header added), which is why the browser reported
+it as a CORS failure rather than a 500 — a confusing but ultimately cosmetic
+side-effect of the real cause. `ExplanationPanel.tsx`'s polling loop (every 1.2s
+for up to 60 ticks) then hammered Cloud Run with repeated 500s for over a minute
+on this one failed submission. **Fixed**: `get_explanation_status()` now
+validates the id is a real UUID up front and returns `{"status": "pending"}`
+instead of raising, matching the existing "row doesn't exist yet" handling.
+
+**Finding D — "Sign out" has never actually signed anyone out in production.**
+After signing out via the UI, both a hard reload and a fresh navigation to `/`
+kept showing the fully authenticated dashboard. `POST /api/auth/logout` returned
+200 every time (confirmed in Cloud Run's log) — the bug was entirely client-side,
+in the cookie itself. `_set_session_cookie()` issues the `adaptcode_session`
+cookie with `secure=True, samesite="none"` in production (required for the
+cross-origin Vercel↔Cloud Run cookie to be accepted at all). `logout()` and
+`delete_account()` both cleared it with Starlette's bare
+`Response.delete_cookie(key=..., path="/")`, whose defaults are
+`secure=False, samesite='lax'`. Per the cookie spec, a browser will not let a
+non-Secure `Set-Cookie` overwrite an existing Secure cookie of the same
+name/domain/path — so the "clear" `Set-Cookie` the browser received for
+`adaptcode_session` was silently ignored every time, and the original session
+cookie (and the hour of access it grants) stayed fully valid regardless of
+clicking "Sign out." **Fixed**: added `_clear_session_cookie()`, the mirror of
+the existing `_set_session_cookie()` helper, passing the identical
+secure/samesite attributes, used at both call sites. Verified live afterward:
+sign-out now lands on the signed-out landing page and stays that way across a
+reload.
+
+**Finding E — a large, separate data-integrity issue, deliberately *not*
+auto-fixed.** While tracing Finding B, the same "two-sum" slug resolved to a
+*different* problem on a second visit (a different title, "Pair sum lookup," and
+a completely different test-case/starter-code shape than the first visit's
+"Two Sum"). `SELECT title, count(*) ... GROUP BY title HAVING count(*) > 1`
+against `public.problems` found **hundreds of duplicate-titled rows** — "N-Queens"
+alone has 6 copies, "Climbing Stairs" and "Sudoku Solver" have 5, "Two Sum" has 3
+— and the table holds **959 total rows for only 473 distinct titles** (exactly
+matching CLAUDE.md's "473 real problems" claim, confirming 473 is the intended
+catalog size and the other ~486 rows are duplicates). `_build_slug_map()` in
+`backend/app/routers/problems.py` builds its slug→id cache from an unordered
+`SELECT problem_id, title FROM problems`, keeping only the first row seen per
+slug — so which of a duplicate set actually gets graded is **non-deterministic**
+and can change every 5 minutes (the cache's TTL) or across deploys, and a
+student's displayed problem (apparently rendered from the frontend's own static
+bundle, independent of whichever DB row the backend resolves the slug to) can be
+a completely different, test-harness-incompatible problem than whichever
+duplicate the backend actually grades against — which is the deeper reason the
+very first Two Sum submission in this session got "Runtime Error" even once
+Finding B's RLS gap was fixed: the resolved duplicate's test harness expected a
+bare `solve(arr)` stdin script, not the `class Solution: def twoSum(...)` LeetCode
+signature the editor displayed. This is very likely the single biggest
+contributor to inconsistent/wrong verdicts across the whole 473-problem catalog,
+but with ~486 rows to reconcile and no reliable automated rule for *which* copy
+of each duplicate is the canonical, correct one (some duplicates differ in
+starter-code shape, test cases, or both), this needs a deliberate, probably
+semi-manual, data-cleanup pass — not a blind bulk-delete migration run inside an
+already-long debugging session. Flagged here and left for a dedicated pass;
+**not fixed**.
+
+**Finding F (minor, not fixed) — the login-lockout 429's specific message
+sometimes doesn't reach the user.** Triggering the 5-failed-attempt lockout (R1)
+correctly wrote `failed_count=5, locked_until=...` to `login_attempts` and the
+6th attempt correctly got HTTP 429 (confirmed in Cloud Run's log) — the lockout
+*mechanism* works. But six login POSTs inside ~30 seconds also crosses
+`@limiter.limit("5/minute")`'s own rate limit on `/api/auth/login`, and
+whichever 429 fires first (slowapi's generic rate-limit response, or `login()`'s
+own lockout `HTTPException`) determines what the frontend shows;
+`frontend/src/app/login/page.tsx` only displays `err.detail` when it's a plain
+string, falling back to a generic "Invalid email or password" otherwise. A real
+user clicking "Sign in" by hand five times rarely crosses the per-minute rate
+limit too, so this is a narrow edge case from this test's own rapid automated
+cadence rather than something expected to bite a real user — noted, not chased
+further.
+
+**Lesson (extends Part 8 #4 again, and Finding A above's observation about silent
+fallbacks):** every one of Findings A through D was discoverable only by
+*actually completing the user flow end-to-end in a browser* and reading the
+real network/console/Cloud-Run-log evidence — the earlier curl-based
+verification in the same session's "Dec 9 (later)" entry proved registration and
+login worked, which was true and necessary, but said nothing about submission,
+sign-out, or whether the problem catalog itself was internally consistent. A
+passing smoke test for one flow is not evidence that *adjacent* flows work.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2357,11 +2513,16 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `a8f28f1` (2026-12-09, the cross-user admin-client
-session leak fix + exact pins across all of requirements.txt — committed and
-pushed; not yet deployed to production as of this entry, see the "Dec 9
-(evening)" entry above for why, and the still-missing `bkt_params` table
-which needs the owner's go-ahead to create). If extending this
+**Last narrated commit:** `81f6192` (2026-12-09, the sign-out cookie-clearing
+fix — the last of a chain of bugs found and fixed via live end-to-end browser
+QA: cross-user admin-client session leak, missing `problems` RLS policy
+(the most severe — it 404'd every real submission), a 500 on a malformed
+explanation-poll id, and this cookie fix. All deployed and verified live,
+revision `adaptcode-backend-00046-77f`. See the "Dec 9 (night)" entry above
+for the full chain. Still open and *not* fixed: `public.problems` holds 959
+rows for 473 intended problems — hundreds of duplicate-titled rows with
+inconsistent test harnesses — flagged there as a separate data-cleanup task).
+If extending this
 document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
