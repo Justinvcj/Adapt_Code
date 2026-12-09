@@ -2691,7 +2691,7 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** pending (2026-12-09, the catalog-wide starter-code
+**Last narrated commit:** `e9a7fca` (2026-12-09, the catalog-wide starter-code
 fix — all 442 modern rows' `starter_code.python`/`.javascript` regenerated to
 actually match their own `_meta.function_name`, 55 of those with a wrong
 `function_name` ("__init__") corrected first, and the 31 never-upgraded
