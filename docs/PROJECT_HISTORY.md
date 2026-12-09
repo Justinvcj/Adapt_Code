@@ -2083,6 +2083,87 @@ Final state: `473/473` rows have `starter_code._meta`, `473/473` have
 `function_name == "__init__"`. Commit `adb4290` is the tip this entry
 narrates from; the actual fix landed in the commit right after it.
 
+### Dec 9 (design-pattern problems) — the 6 rows our single-call harness structurally can't grade
+
+The "starter-mismatch" entry above flagged a residual gap: among the 55 rows
+with a corrected `function_name`, a handful are LeetCode "design" problems
+whose real spec needs more than one function call, which `piston.py`'s
+`run_test_cases()`/`wrap_code()` can't express (it calls exactly one method
+once per test case and string/JSON-compares its return value). Asked to fix
+these next. First step was finding the true scope rather than guessing:
+cross-checked every one of the 473 catalog titles against
+`problems_db/final_problems_db.json`'s own LeetCode topic tags for
+`"Design"`/`"Concurrency"`/`"Iterator"`, and independently verified by
+regex-parsing each title's `code_snippets.python` for a `Solution` class with
+more than one non-`__init__` method. Both signals agreed on exactly 4 rows:
+`Serialize and Deserialize Binary Tree`, `Encode and Decode TinyURL`,
+`Flatten Nested List Iterator`, and `Print in Order`. A 5th/6th pair,
+`Populating Next Right Pointers in Each Node` (I and II), surfaced
+separately — not LeetCode-tagged "Design", but sharing the same underlying
+problem: the real spec mutates tree nodes in place and returns nothing, which
+has no natural single return value to compare at all.
+
+**Serialize/Deserialize and Encode/Decode (round-trip wrapper).** Both have
+the identical shape: two methods (`serialize`/`deserialize`,
+`encode`/`decode`) where correctness means composing them gets you back what
+you started with — exactly what a single graded call *can* check. Redefined
+`_meta.function_name` to a new `roundTrip(x)` method that calls the
+student's own two methods internally
+(`self.deserialize(self.serialize(root))` /
+`self.decode(self.encode(url))`) and compares the result to the original
+input; their existing test cases already had `expected_output == input` (a
+correct round-trip reproduces the original), so no test-case changes were
+needed, just the new wrapper method in the starter stub and a `description`
+note explaining the wrapper. Verified live: `Encode and Decode TinyURL`
+graded **Accepted** with a trivial identity `encode`/`decode` (a valid,
+if not very useful, correct round trip).
+
+**Flatten Nested List Iterator (simplified, not faked).** The real judge
+drives `hasNext()`/`next()` in a loop and collects results — but that loop
+produces exactly the fully-flattened list, so a single `flatten(nestedList)`
+function returning that list is a faithful simplification, not a shortcut:
+same correctness bar, one call instead of a loop of calls. Renamed
+`function_name` from the wrongly-scraped `isInteger` (picked up from the
+unrelated `NestedInteger` helper interface, not the `NestedIterator` class
+itself) to `flatten`; existing test cases were already in flat-list
+input/output form, unchanged.
+
+**Print in Order (genuinely untestable, reframed honestly rather than
+faked).** The real problem is inherently about concurrency: three threads
+call `first()`/`second()`/`third()`, and the task is synchronizing them so
+output is always ordered — something a single-process Piston run has no way
+to even express, let alone grade. Asked the owner how to handle it; the
+decision was "a mix of retire and leave-flagged, use best judgement": kept
+the row (not deleted, so the catalog count stays at 473) but honestly
+reframed - renamed `function_name` from `first` to `firstSecondThird` and
+added a `description` note stating plainly that this platform grades it
+single-threaded, so the test only checks the one output every correct
+synchronized solution guarantees regardless of scheduling, not real
+synchronization. Not a hidden trick: a labeled, acknowledged simplification,
+same spirit as the real problem's own guarantee.
+
+**Populating Next Right Pointers in Each Node (I/II) — not a function_name
+bug, a non-JSON expected_output.** Their `function_name` ("connect") was
+already correct from the earlier pass. The actual bug: `test_cases.expected_output`
+carried LeetCode's own level-order serialization with a bare, unquoted `#`
+(`"[1,#,2,3,#,4,5,6,7,#]"`) - not valid JSON, so no JSON-serialized student
+output could ever string-compare equal to it regardless of correctness.
+Fixed by quoting the sentinel (`"[1,\"#\",2,3,\"#\",4,5,6,7,\"#\"]"`), and
+regenerated `python`/`javascript`/`java`/`cpp` starters (default return `[]`
+instead of the wrong `""` the earlier pass had inferred, since it couldn't
+parse the old non-JSON value) plus a `description` note telling students to
+*return* the flat level-order list with `"#"` level markers, rather than
+mutate tree nodes and return `None`/`root` as the real LeetCode spec does -
+java/cpp needed a small custom printer since the existing shared
+`_generate_java`/`_generate_cpp` heuristic can't emit a mixed int/string JSON
+array. Verified live: a correct level-slicing implementation
+(`[1,"#",2,3,"#",4,5,6,7,"#"]` for `[1,2,3,4,5,6,7]`) graded **Accepted**.
+
+Script: `backend/scripts/fix_design_pattern_problems.py` (dry-run by
+default; reviewed clean, then applied). No backend code changed - only
+`starter_code`, `test_cases`, and `description` columns - so no Cloud Run
+deploy was needed.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2691,17 +2772,21 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `e9a7fca` (2026-12-09, the catalog-wide starter-code
-fix — all 442 modern rows' `starter_code.python`/`.javascript` regenerated to
-actually match their own `_meta.function_name`, 55 of those with a wrong
-`function_name` ("__init__") corrected first, and the 31 never-upgraded
-titles built from scratch with full `_meta` + reshaped test cases + all four
-language starters. `473/473` rows now self-consistent with the grading
-harness. See the "Dec 9 (starter-mismatch)" entry above for the full
-writeup, including the residual gap this did *not* fix — a handful of
-LeetCode "design" problems (`Print in Order`, `Serialize and Deserialize
-Binary Tree`, etc.) whose test cases were never a simple function-call spec
-to begin with. The prior entry, "Dec 9 (dedup)" (commit `9acf63d`), is the
+**Last narrated commit:** pending (2026-12-09, the design-pattern-problems
+fix — the 4 LeetCode "Design"/"Concurrency"/"Iterator"-tagged rows plus 2
+more with the same root issue, found by cross-checking topic tags against
+multi-method `Solution` classes catalog-wide. `Serialize and Deserialize
+Binary Tree` / `Encode and Decode TinyURL` redefined to a single gradeable
+`roundTrip` wrapper; `Flatten Nested List Iterator` simplified to a single
+`flatten` call (same correctness bar as the real hasNext/next loop); `Print
+in Order` honestly reframed as single-threaded per the owner's explicit
+call, not faked; `Populating Next Right Pointers in Each Node` (I/II) fixed
+by quoting their non-JSON `"#"` level-separator sentinel. See the "Dec 9
+(design-pattern problems)" entry above for the full writeup. The prior
+entry, "Dec 9 (starter-mismatch)" (commit `e9a7fca`), is the catalog-wide
+`starter_code.python`/`.javascript`-vs-grader mismatch fix (442 rows
+regenerated, 55 `function_name` corrections, 31 titles built from scratch).
+The entry before that, "Dec 9 (dedup)" (commit `9acf63d`), is the
 `public.problems` row-count dedup (959→473) and the `_build_slug_map()`
 determinism fix, deployed as revision `adaptcode-backend-00047-ncp`).
 If extending this
