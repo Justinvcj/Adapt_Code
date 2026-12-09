@@ -6,7 +6,7 @@ import uuid
 import secrets
 import hmac
 from app.core.config import settings
-from app.core.database import get_supabase_admin, get_supabase_user
+from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin
 from app.services.audit import log_event as audit_log
 from app.models.schemas import RegisterRequest, LoginRequest
 from app.core.dependencies import get_current_user, CurrentUser, _verify_supabase_jwt
@@ -56,9 +56,17 @@ async def register(request: Request, req: RegisterRequest) -> Dict[str, Any]:
             # Try the register_user RPC; if it fails (missing RPC, schema drift, etc.)
             # fall back to a plain upsert on the users table so the account still gets a profile row.
             # Previously a failed RPC rolled back the auth user, which left register silently broken.
+            # `supabase` just ran auth.sign_up(), which persists the new user's
+            # own session into this shared client — any .rpc()/.table() call
+            # made on it from here on runs as `authenticated` (that user), not
+            # `service_role`, and fails with "permission denied" against
+            # anything only service_role can touch. Use a fresh, session-less
+            # admin client (same fix as new_supabase_admin() already applies
+            # to audit writes) for the profile-row insert.
+            admin = new_supabase_admin()
             rpc_ok = False
             try:
-                supabase.rpc("register_user", {
+                admin.rpc("register_user", {
                     "p_email": req.email,
                     "p_display_name": req.display_name,
                     "p_auth_uid": user_id
@@ -68,13 +76,13 @@ async def register(request: Request, req: RegisterRequest) -> Dict[str, Any]:
                 logger.error("register_user RPC failed; falling back to users upsert", exc_info=True)
             if not rpc_ok:
                 try:
-                    # Supabase Auth owns the real password. Our legacy users table has a
-                    # NOT NULL hashed_password column — insert a sentinel so the row writes.
-                    supabase.table("users").upsert({
+                    # The `users` table has no hashed_password column anymore
+                    # (dropped by migration 004_drop_hashed_password) — Supabase
+                    # Auth owns the real password now.
+                    admin.table("users").upsert({
                         "user_id": user_id,
                         "email": req.email,
                         "display_name": req.display_name or "User",
-                        "hashed_password": "supabase-auth-managed",
                         "role": "student",
                         "is_pro": False,
                     }, on_conflict="user_id").execute()
@@ -196,12 +204,16 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
     # display_name + is_pro without 500ing on OAuth users who never hit /register.
     is_pro = False
     try:
-        supabase = get_supabase_admin()
+        # Fresh session-less client: `users` has no hashed_password column
+        # anymore (dropped by migration 004_drop_hashed_password), and the
+        # shared get_supabase_admin() client's identity can have drifted to
+        # `authenticated` from an earlier sign_up()/sign_in() call in this
+        # process (see the register() handler's fix above).
+        supabase = new_supabase_admin()
         upserted = supabase.table("users").upsert({
             "user_id": user_id,
             "email": email,
             "display_name": display_name,
-            "hashed_password": "supabase-auth-managed",
             "role": "student",
             "is_pro": False,
         }, on_conflict="user_id").execute()
