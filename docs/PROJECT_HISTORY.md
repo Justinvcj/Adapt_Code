@@ -1521,11 +1521,14 @@ own `404: DEPLOYMENT_NOT_FOUND` page, because the real alias is `adapt-code.verc
 (with the dash; this is also why the link the user was given 404'd outright, a separate
 but related symptom).
 
-Every one of the 9 backend commits since Nov 12 (`7bb0a96`, `a5bb395`, `b6fa85a`,
-`f0e490e`, `ed60214`, `e7a6869`, `bf363be`, `7343a85`, `3f1111f`, `01bda25`) re-triggers
-Cloud Build, and the `deploy` step's `--update-env-vars=...,FRONTEND_URL=${_FRONTEND_URL},...`
-(`backend/cloudbuild.yaml:67`) re-applied the stale no-dash default on every single one of
-those deploys — silently re-breaking the manual fix each time. Confirmed directly:
+There is no Cloud Build trigger wired to the repo (`gcloud builds triggers list` returns
+zero; confirmed Dec 9) — every backend deploy is a manual `gcloud builds submit`, not an
+automatic one. So it isn't "every commit redeploys and re-breaks it" — it's that *any*
+manual redeploy run after Nov 12, for any of the 9 backend commits since
+(`7bb0a96`, `a5bb395`, `b6fa85a`, `f0e490e`, `ed60214`, `e7a6869`, `bf363be`, `7343a85`,
+`3f1111f`, `01bda25`), would silently re-apply the stale no-dash default via the `deploy`
+step's `--update-env-vars=...,FRONTEND_URL=${_FRONTEND_URL},...` (`backend/cloudbuild.yaml:67`)
+and re-break the manual fix. Confirmed directly:
 `gcloud run services describe adaptcode-backend --region=asia-southeast1` showed the live
 revision's `FRONTEND_URL` was still `https://adaptcode.vercel.app` moments before the fix
 below was applied. This means the app has effectively been CORS-broken in production since
@@ -1555,6 +1558,77 @@ landing in the IaC/deploy config that produced that resource, is not a fix — i
 counting down to the next deploy. If the Nov 12 entry had included the one-line
 `cloudbuild.yaml` diff instead of only noting the revision ID the manual fix was applied
 to, this would not have recurred silently for a month.
+
+### Dec 9 (later) — registration "succeeded" but never actually signed anyone in: two more silent failures in `register()`
+
+Right after the CORS fix above, the user tried signing up again and the form got
+stuck on "Creating account…" before landing back on the signed-out page — no error,
+just as if nothing had happened. CORS was confirmed fine by this point (preflight
+headers correct, `/api/auth/register` returning `200`), so this was a different bug.
+
+**Reproduced with a cookie-jar `curl` run (register → login → `/api/auth/me`),
+bypassing the browser entirely to rule out any cookie-policy explanation:** register
+returned `200`, login returned `200` with a valid `Set-Cookie: adaptcode_session=...;
+SameSite=None; Secure`, and then `/api/auth/me` — using that exact cookie — came back
+`401 {"detail":"Account no longer exists"}`. That message comes from
+`_confirm_user_exists()` in `backend/app/core/dependencies.py`, which every protected
+route depends on via `get_current_user`: it looks up the caller's `user_id` in
+`public.users`, and 401s if the row isn't there.
+
+**Checked directly against Supabase** (`execute_sql` against project `mnsuaqcrvnocvgbfreei`):
+four recent test signups all existed in `auth.users` but had **zero** matching rows in
+`public.users`. Every single new account, with no exceptions. Pulled the actual Cloud Run
+stderr for one of them and found two distinct, compounding failures in
+`backend/app/routers/auth.py`'s `register()`, both silently swallowed (logged, not raised,
+by design — so register() always returns success even when profile creation fails
+completely):
+
+1. **`register_user` RPC: `permission denied for function register_user` (`42501`).**
+   `get_supabase_admin()` (`backend/app/core/database.py`) is a *module-global singleton*
+   client. `register()` calls `supabase.auth.sign_up(...)` on it to create the Supabase
+   Auth user — and per `supabase-py`'s default session persistence, that call sets the new
+   user's own session on the shared client. Every `.rpc()`/`.table()` call made on that same
+   `supabase` object afterward then runs as `authenticated` (that user), not `service_role`
+   — and only `service_role`/`postgres` have `EXECUTE` on `register_user` (confirmed via
+   `information_schema.routine_privileges`). This is the exact same role-chain-drift class of
+   bug `beb0d01` (Oct 6) already fixed for `audit_log` writes by introducing
+   `new_supabase_admin()` — a fresh, session-less (`persist_session=False`) client — but
+   `register()`'s RPC/upsert calls were never switched to use it.
+2. **Upsert fallback: `Could not find the 'hashed_password' column of 'users' in the schema
+   cache` (`PGRST204`).** Confirmed via `information_schema.columns` — that column does not
+   exist; it was dropped months ago by `004_drop_hashed_password` (see "Current state" in
+   `CLAUDE.md`). The fallback upsert (and the identical upsert in the OAuth callback,
+   `/api/auth/supabase-callback`) still tried to insert it, so with bug #1 already breaking
+   the RPC, the fallback that was supposed to catch that *also* failed, every time, for both
+   password and OAuth signups.
+
+With both paths dead, no `public.users` row has been created for a new signup for as long
+as both bugs have co-existed — which, going by when `004_drop_hashed_password` landed,
+is likely most of the period this document has been describing auth as "wired to the real
+FastAPI." A new user's Supabase Auth account was always real; their app-facing profile
+never was, so every post-signup request 401'd and the frontend's `pendingVerificationEmail`
+UI never even got a chance to show — `login()` was succeeding (valid cookie minted), so the
+code took the "done, go home" branch, and only *then*, once on the home page, did the
+`/api/auth/me` call reveal there was no account to be signed into.
+
+**The fix** (not yet a commit hash at time of writing — pending a manual
+`gcloud builds submit` of `backend/cloudbuild.yaml`, since there is no Cloud Build trigger
+wired to this repo to deploy it automatically):
+- `register()` now creates one `new_supabase_admin()` client right after `sign_up()`
+  succeeds, and uses *that* for both the RPC call and the upsert fallback, instead of the
+  `sign_up()`-polluted shared client.
+- Both the register-fallback upsert and the OAuth-callback upsert no longer reference
+  `hashed_password`.
+
+**Lesson (extends Part 8 #4 — a swallowed exception hides a problem instead of fixing
+it):** `register()`'s own comment explains *why* failures here are caught instead of
+raised ("a failed RPC rolled back the auth user, which left register silently broken") —
+that reasoning is sound, a 500 on signup is worse than a quiet retry path. But "catch so
+the user isn't blocked" and "catch and never check whether the fallback actually ran" are
+different decisions, and this handler conflated them: nothing anywhere — not a log alert,
+not a metric, not even the dev-mode response — distinguished "signup worked end-to-end"
+from "signup created an orphaned Auth user with no profile," for what was apparently every
+single signup. A caught exception still needs a signal that survives past the request.
 
 ### A note on the git history itself: a rebase/split happened
 
@@ -2164,7 +2238,8 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `05cfbe2` (2026-12-09, cloudbuild.yaml CORS
-regression fix). If extending this document, run
+**Last narrated commit:** `8ec7e27` (2026-12-09, register()'s users-table
+insert fix — not yet deployed to production, see the "Dec 9 (later)" entry
+above). If extending this document, run
 `git log --reverse --pretty=format:"%h|%ad|%s" --date=short` and diff against that
 hash to find everything not yet told.
