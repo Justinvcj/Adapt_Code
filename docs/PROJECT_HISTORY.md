@@ -1611,14 +1611,40 @@ UI never even got a chance to show — `login()` was succeeding (valid cookie mi
 code took the "done, go home" branch, and only *then*, once on the home page, did the
 `/api/auth/me` call reveal there was no account to be signed into.
 
-**The fix** (not yet a commit hash at time of writing — pending a manual
-`gcloud builds submit` of `backend/cloudbuild.yaml`, since there is no Cloud Build trigger
-wired to this repo to deploy it automatically):
+**The fix** (`8ec7e27`):
 - `register()` now creates one `new_supabase_admin()` client right after `sign_up()`
   succeeds, and uses *that* for both the RPC call and the upsert fallback, instead of the
   `sign_up()`-polluted shared client.
 - Both the register-fallback upsert and the OAuth-callback upsert no longer reference
   `hashed_password`.
+
+**Deploying it surfaced a third, completely unrelated latent bug.** The first
+`gcloud builds submit` of `backend/cloudbuild.yaml` built fine but the new revision
+failed Cloud Run's startup health check and never received traffic (old revision
+`00040-545` kept serving — the site was never down during this). Cloud Run logs showed
+why: `backend/app/main.py`'s Sentry init crashed on import with
+`TypeError: StarletteIntegration.__init__() got an unexpected keyword argument
+'transaction_style'`, then — after dropping that kwarg — crashed again one line later with
+`TypeError: Unknown option 'profiles_sample_rate'`. `requirements.txt` pinned
+`sentry-sdk[fastapi]>=2.19.0`, a floor with no ceiling, so a fresh image build today
+resolved a current `sentry-sdk` release (2.74.0) that had removed both. Fixed by dropping
+both from the `sentry_sdk.init(...)` call (profiling was already disabled at `0.0`, so the
+option is simply gone rather than ported) and changing the requirement to
+`sentry-sdk[fastapi]==2.74.0` — an exact pin, not a new unbounded floor, so this doesn't
+quietly recur the next time an image is built from scratch. This is the same class of risk
+Part 8's "bump the floor version manually" lesson already names; `sentry-sdk` just hadn't
+had it applied. The rest of `requirements.txt` is still floor-only (`fastapi>=0.110.0`,
+`supabase>=2.4.0`, etc.) and carries the identical risk — not fixed here, since it was out
+of scope for this bug, but worth a dedicated pass.
+
+**Also confirmed: there is genuinely no Cloud Build trigger on this repo**
+(`gcloud builds triggers list` → zero), so deploying required running
+`gcloud builds submit --config=backend/cloudbuild.yaml --substitutions=_FRONTEND_URL=https://adapt-code.vercel.app .`
+by hand. **Verified in production after the successful deploy** (revision
+`adaptcode-backend-00043-c8f`, 100% traffic): a fresh `curl` register → login → `/api/auth/me`
+cycle returns the real profile (not a 401), `select * from public.users` shows the new row,
+and a real browser run of the signup form lands on the authenticated Today page
+("Good afternoon, \<name\>") instead of the signed-out landing page.
 
 **Lesson (extends Part 8 #4 — a swallowed exception hides a problem instead of fixing
 it):** `register()`'s own comment explains *why* failures here are caught instead of

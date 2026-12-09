@@ -12,11 +12,19 @@ if _sentry_dsn:
         dsn=_sentry_dsn,
         environment=os.environ.get("ENV", "development"),
         traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
-        profiles_sample_rate=0.0,
         send_default_pii=False,
         integrations=[
-            StarletteIntegration(transaction_style="endpoint"),
-            FastApiIntegration(transaction_style="endpoint"),
+            # Both the transaction_style kwarg on these integrations and the
+            # profiles_sample_rate option above were removed by a newer
+            # sentry-sdk than this was written against (requirements.txt pins
+            # only a floor, >=2.19.0, so a fresh build silently picks up
+            # whatever is current) — each crashed startup in turn on
+            # 2026-12-09 ("unexpected keyword argument 'transaction_style'",
+            # then "Unknown option 'profiles_sample_rate'"). Profiling was
+            # already disabled (rate 0.0), so the option is simply dropped
+            # rather than ported to whatever replaced it.
+            StarletteIntegration(),
+            FastApiIntegration(),
         ],
     )
 
