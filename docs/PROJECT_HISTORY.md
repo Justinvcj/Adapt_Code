@@ -2982,7 +2982,10 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `93451eb` (2026-12-10, dropped JavaScript/C++ down
+**Last narrated commit:** `0757f99` (2026-12-10, F-17 real CSRF protection
+for the cross-site session cookie — see "Dec 10 (security pass)" above for
+the full writeup covering F-17/F-18/F-25/F-28/F-34 together). The prior
+narrated commit, `93451eb` (2026-12-10, dropped JavaScript/C++ down
 to Python/Java-only submissions — a product decision to cut load on the
 single-instance Piston sandbox, directly motivated by the capacity scare in
 the "Dec 10" entry above; see "Dec 10 (later)" for the full writeup).
