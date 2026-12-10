@@ -36,6 +36,7 @@ from app.core.config import settings
 # Import routers
 from app.routers.auth import router as auth_router
 from app.routers.problems import router as problems_router
+from app.routers.run import router as run_router
 from app.routers.mastery import router as mastery_router
 from app.routers.session import router as session_router
 from app.routers.stats import router as stats_router
@@ -45,6 +46,7 @@ from app.routers.leaderboard import router as leaderboard_router
 from app.routers.potd import router as potd_router
 from app.routers.checkout import router as checkout_router
 from app.core.rate_limit import setup_rate_limiting
+from app.services.piston import PistonBusyError
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request
@@ -81,6 +83,16 @@ setup_rate_limiting(app)
 
 app.add_middleware(SecurityHeadersMiddleware)
 
+from fastapi.responses import JSONResponse
+
+@app.exception_handler(PistonBusyError)
+async def piston_busy_handler(request: Request, exc: PistonBusyError):
+    # Any endpoint that calls into piston.py (submit, run, ...) can hit this
+    # when the single-instance sandbox is saturated (F-14). Without this
+    # handler it would surface as an unhandled 500; this turns it into the
+    # clear, honest 503 the frontend/caller can retry on, never a result.
+    return JSONResponse(status_code=503, content={"detail": "Sandbox is busy — try again in a few seconds."})
+
 from urllib.parse import urlparse
 
 # Configure CORS.
@@ -114,6 +126,7 @@ app.add_middleware(
 # Include routers
 app.include_router(auth_router)
 app.include_router(problems_router)
+app.include_router(run_router)
 app.include_router(mastery_router)
 app.include_router(session_router)
 app.include_router(stats_router)

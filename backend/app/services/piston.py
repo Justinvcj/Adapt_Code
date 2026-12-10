@@ -1,6 +1,8 @@
+import asyncio
 import httpx
 import json
 import os
+import re
 from typing import List, Dict, Any, Optional
 from app.core.config import settings
 from app.core.logging import logger
@@ -74,31 +76,68 @@ LANGUAGE_MAP = {
 if _PINNED:
     logger.info("Piston runtime pins active: %s", _PINNED)
 
-async def execute_on_piston(code: str, language: str, stdin: str = "") -> dict:
-    """Execute code on Piston and return stdout, stderr, exit code."""
-    lang_config = LANGUAGE_MAP.get(language, LANGUAGE_MAP["python"])
-    
-    payload = {
-        "language": lang_config["language"],
-        "version": lang_config["version"],
-        "files": [{"content": code}],
-        "stdin": stdin,
-        # Our EC2 Piston instance caps run_timeout at 3000ms and compile_timeout at 10000ms.
-        # Memory limit also capped — omit to use the instance default rather than guess.
-        "run_timeout": 3000,
-        "compile_timeout": 10000,
-    }
+class PistonBusyError(Exception):
+    """Raised when the sandbox is saturated and a caller should back off with
+    a clear error rather than proceed and risk a silently-wrong verdict.
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        response = await client.post(PISTON_EXECUTE_URL, json=payload)
-        if response.status_code >= 400:
-            # Surface Piston's own error message so debugging isn't blind.
-            raise httpx.HTTPStatusError(
-                f"Piston {response.status_code}: {response.text[:400]}",
-                request=response.request,
-                response=response,
-            )
-        return response.json()
+    The Piston sandbox is a single, non-autoscaled AWS EC2 instance reached
+    over Tailscale (see docs/PROJECT_HISTORY.md "Dec 10") — it was already
+    observed buckling under a burst of ~473 back-to-back submissions during
+    the full-catalog QA pass. Adding a Run endpoint multiplies call volume
+    further (F-14), so every outgoing call is now bounded by a process-wide
+    semaphore: a burst queues briefly, and a caller that can't get a slot
+    within the timeout gets this exception instead of silently falling over.
+    """
+
+
+# Conservative for a single small, non-autoscaled EC2 instance — tune via env
+# once there's real production concurrency data to tune against.
+_PISTON_MAX_CONCURRENT = int(os.environ.get("PISTON_MAX_CONCURRENT", "4"))
+_PISTON_QUEUE_TIMEOUT_SECONDS = float(os.environ.get("PISTON_QUEUE_TIMEOUT_SECONDS", "8"))
+_PISTON_SEMAPHORE = asyncio.Semaphore(_PISTON_MAX_CONCURRENT)
+
+
+async def execute_on_piston(code: str, language: str, stdin: str = "") -> dict:
+    """Execute code on Piston and return stdout, stderr, exit code.
+
+    Bounded by a process-wide semaphore (F-14) so a burst of Run+Submit calls
+    queues up to _PISTON_QUEUE_TIMEOUT_SECONDS instead of firing an unbounded
+    number of concurrent requests at the single-instance sandbox. A caller
+    that can't get a slot in time gets PistonBusyError, never a result.
+    """
+    try:
+        await asyncio.wait_for(_PISTON_SEMAPHORE.acquire(), timeout=_PISTON_QUEUE_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        raise PistonBusyError(
+            f"Piston sandbox busy: no slot available within {_PISTON_QUEUE_TIMEOUT_SECONDS}s"
+        )
+
+    try:
+        lang_config = LANGUAGE_MAP.get(language, LANGUAGE_MAP["python"])
+
+        payload = {
+            "language": lang_config["language"],
+            "version": lang_config["version"],
+            "files": [{"content": code}],
+            "stdin": stdin,
+            # Our EC2 Piston instance caps run_timeout at 3000ms and compile_timeout at 10000ms.
+            # Memory limit also capped — omit to use the instance default rather than guess.
+            "run_timeout": 3000,
+            "compile_timeout": 10000,
+        }
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(PISTON_EXECUTE_URL, json=payload)
+            if response.status_code >= 400:
+                # Surface Piston's own error message so debugging isn't blind.
+                raise httpx.HTTPStatusError(
+                    f"Piston {response.status_code}: {response.text[:400]}",
+                    request=response.request,
+                    response=response,
+                )
+            return response.json()
+    finally:
+        _PISTON_SEMAPHORE.release()
 
 def _python_harness(student_code: str, function_name: str, n_params: int) -> str:
     """Wrap student's Solution class with a stdin driver that calls their function
@@ -137,9 +176,307 @@ def _javascript_harness(student_code: str, function_name: str, n_params: int) ->
 """
 
 
+def _split_top_level_commas(s: str) -> List[str]:
+    """Split a Java parameter list on commas that are not inside <...>/[...]/(...),
+    so `List<List<Integer>> grid, int target` splits into 2 parts, not 4."""
+    parts: List[str] = []
+    depth = 0
+    cur: List[str] = []
+    for ch in s:
+        if ch in "<[(":
+            depth += 1
+        elif ch in ">])":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        parts.append("".join(cur))
+    return [p for p in parts if p.strip()]
+
+
+_JAVA_METHOD_SIG_RE_TEMPLATE = (
+    r"(?:public|private|protected)?\s*(?:static\s+)?[\w<>\[\],\s.?]+?\s+{fn}\s*\(([^)]*)\)\s*\{{"
+)
+
+
+def _extract_java_param_types(student_code: str, function_name: str) -> Optional[List[str]]:
+    """Pull the declared parameter types out of the student's own method
+    signature for `function_name` (e.g. "int[] nums, int target" ->
+    ["int[]", "int"]). Returns None if the signature can't be found —
+    callers must fall back to unwrapped code rather than guess, since a
+    wrong harness would silently produce a wrong verdict."""
+    pattern = re.compile(_JAVA_METHOD_SIG_RE_TEMPLATE.format(fn=re.escape(function_name)))
+    m = pattern.search(student_code)
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    if not raw:
+        return []
+    types: List[str] = []
+    for part in _split_top_level_commas(raw):
+        part = part.strip()
+        tokens = part.rsplit(None, 1)  # type is everything before the final "<name>" token
+        if len(tokens) != 2:
+            return None
+        types.append(tokens[0].strip())
+    return types
+
+
+_JAVA_IMPORT_RE = re.compile(r"^\s*import\s+[\w.]+(?:\.\*)?\s*;\s*$", re.MULTILINE)
+
+# A reflection-based driver: reads one JSON value per stdin line, converts
+# each to the Solution method's own declared parameter type (parsed from the
+# student's own signature — see _extract_java_param_types), invokes the
+# method by name via reflection, and prints the result back as JSON. Mirrors
+# what _python_harness / _javascript_harness already do for the dynamically
+# typed languages; Java needs this extra type-directed conversion step since
+# it has no equivalent of json.loads() producing a ready-to-call value.
+#
+# Supports the primitive/array/String/List shapes the LeetCode-derived
+# catalog actually uses (verified against the real Piston sandbox — see
+# docs/PROJECT_HISTORY.md "Dec 10 (java harness)"). Custom node types
+# (ListNode/TreeNode) aren't handled — the catalog's harness contract is
+# JSON-comparable test cases (`_meta.compare_as_json`), same constraint the
+# Python/JS harnesses already have.
+_JAVA_HARNESS_TEMPLATE = """import java.util.*;
+import java.lang.reflect.*;
+{extra_imports}
+
+class Main {{
+    static int pos; static String s;
+    static Object parseValue() {{
+        skipWs();
+        char c = s.charAt(pos);
+        if (c == '[') return parseArray();
+        if (c == '"') return parseString();
+        if (c == 't' || c == 'f') return parseBool();
+        if (c == 'n') {{ pos += 4; return null; }}
+        return parseNumber();
+    }}
+    static void skipWs() {{ while (pos < s.length() && Character.isWhitespace(s.charAt(pos))) pos++; }}
+    static List<Object> parseArray() {{
+        List<Object> out = new ArrayList<>();
+        pos++; skipWs();
+        if (s.charAt(pos) == ']') {{ pos++; return out; }}
+        while (true) {{
+            out.add(parseValue());
+            skipWs();
+            if (s.charAt(pos) == ',') {{ pos++; skipWs(); continue; }}
+            if (s.charAt(pos) == ']') {{ pos++; break; }}
+        }}
+        return out;
+    }}
+    static String parseString() {{
+        StringBuilder sb = new StringBuilder();
+        pos++;
+        while (s.charAt(pos) != '"') {{
+            char c = s.charAt(pos);
+            if (c == '\\\\') {{
+                pos++;
+                char e = s.charAt(pos);
+                if (e == 'n') sb.append('\\n');
+                else if (e == 't') sb.append('\\t');
+                else sb.append(e);
+            }} else sb.append(c);
+            pos++;
+        }}
+        pos++;
+        return sb.toString();
+    }}
+    static Boolean parseBool() {{
+        if (s.startsWith("true", pos)) {{ pos += 4; return true; }}
+        pos += 5; return false;
+    }}
+    static Object parseNumber() {{
+        int start = pos;
+        while (pos < s.length() && (Character.isDigit(s.charAt(pos)) || s.charAt(pos)=='-' || s.charAt(pos)=='+' || s.charAt(pos)=='.' || s.charAt(pos)=='e' || s.charAt(pos)=='E')) pos++;
+        String num = s.substring(start, pos);
+        if (num.contains(".") || num.contains("e") || num.contains("E")) return Double.parseDouble(num);
+        return Long.parseLong(num);
+    }}
+    static Object parse(String str) {{ s = str; pos = 0; return parseValue(); }}
+
+    @SuppressWarnings("unchecked")
+    static Object convert(Object v, String type) {{
+        type = type.trim();
+        if (type.equals("int") || type.equals("Integer")) return ((Number) v).intValue();
+        if (type.equals("long") || type.equals("Long")) return ((Number) v).longValue();
+        if (type.equals("double") || type.equals("Double") || type.equals("float") || type.equals("Float")) return ((Number) v).doubleValue();
+        if (type.equals("boolean") || type.equals("Boolean")) return (Boolean) v;
+        if (type.equals("char") || type.equals("Character")) return ((String) v).charAt(0);
+        if (type.equals("String")) return (String) v;
+        if (type.equals("int[]")) {{
+            List<Object> l = (List<Object>) v;
+            int[] a = new int[l.size()];
+            for (int i = 0; i < l.size(); i++) a[i] = ((Number) l.get(i)).intValue();
+            return a;
+        }}
+        if (type.equals("long[]")) {{
+            List<Object> l = (List<Object>) v;
+            long[] a = new long[l.size()];
+            for (int i = 0; i < l.size(); i++) a[i] = ((Number) l.get(i)).longValue();
+            return a;
+        }}
+        if (type.equals("double[]")) {{
+            List<Object> l = (List<Object>) v;
+            double[] a = new double[l.size()];
+            for (int i = 0; i < l.size(); i++) a[i] = ((Number) l.get(i)).doubleValue();
+            return a;
+        }}
+        if (type.equals("boolean[]")) {{
+            List<Object> l = (List<Object>) v;
+            boolean[] a = new boolean[l.size()];
+            for (int i = 0; i < l.size(); i++) a[i] = (Boolean) l.get(i);
+            return a;
+        }}
+        if (type.equals("String[]")) {{
+            List<Object> l = (List<Object>) v;
+            String[] a = new String[l.size()];
+            for (int i = 0; i < l.size(); i++) a[i] = (String) l.get(i);
+            return a;
+        }}
+        if (type.equals("char[]")) {{
+            List<Object> l = (List<Object>) v;
+            char[] a = new char[l.size()];
+            for (int i = 0; i < l.size(); i++) a[i] = ((String) l.get(i)).charAt(0);
+            return a;
+        }}
+        if (type.equals("int[][]")) {{
+            List<Object> l = (List<Object>) v;
+            int[][] a = new int[l.size()][];
+            for (int i = 0; i < l.size(); i++) a[i] = (int[]) convert(l.get(i), "int[]");
+            return a;
+        }}
+        if (type.equals("char[][]")) {{
+            List<Object> l = (List<Object>) v;
+            char[][] a = new char[l.size()][];
+            for (int i = 0; i < l.size(); i++) a[i] = (char[]) convert(l.get(i), "char[]");
+            return a;
+        }}
+        if (type.equals("List<Integer>")) {{
+            List<Object> l = (List<Object>) v;
+            List<Integer> out = new ArrayList<>();
+            for (Object o : l) out.add(((Number) o).intValue());
+            return out;
+        }}
+        if (type.equals("List<String>")) {{
+            List<Object> l = (List<Object>) v;
+            List<String> out = new ArrayList<>();
+            for (Object o : l) out.add((String) o);
+            return out;
+        }}
+        if (type.equals("List<List<Integer>>")) {{
+            List<Object> l = (List<Object>) v;
+            List<List<Integer>> out = new ArrayList<>();
+            for (Object o : l) out.add((List<Integer>) convert(o, "List<Integer>"));
+            return out;
+        }}
+        return v;
+    }}
+
+    static String jsonStr(String s) {{
+        return "\\"" + s.replace("\\\\", "\\\\\\\\").replace("\\"", "\\\\\\"") + "\\"";
+    }}
+
+    static String toJson(Object v) {{
+        if (v == null) return "null";
+        if (v instanceof int[]) {{
+            int[] a = (int[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(a[i]); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof long[]) {{
+            long[] a = (long[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(a[i]); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof double[]) {{
+            double[] a = (double[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(a[i]); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof boolean[]) {{
+            boolean[] a = (boolean[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(a[i]); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof String[]) {{
+            String[] a = (String[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(jsonStr(a[i])); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof int[][]) {{
+            int[][] a = (int[][]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(toJson(a[i])); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof List) {{
+            List<?> l = (List<?>) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < l.size(); i++) {{ if (i > 0) sb.append(","); sb.append(toJson(l.get(i))); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof String) return jsonStr((String) v);
+        if (v instanceof Character) return jsonStr(String.valueOf(v));
+        return v.toString();
+    }}
+
+    static Method findMethod(Class<?> cls, String name, int argc) {{
+        for (Method m : cls.getMethods()) {{
+            if (m.getName().equals(name) && m.getParameterCount() == argc) return m;
+        }}
+        throw new RuntimeException("Method not found: " + name);
+    }}
+
+    public static void main(String[] args) throws Exception {{
+        Scanner sc = new Scanner(System.in);
+        List<String> lines = new ArrayList<>();
+        while (sc.hasNextLine()) {{
+            String l = sc.nextLine();
+            if (!l.trim().isEmpty()) lines.add(l);
+        }}
+        String[] paramTypes = new String[] {{ {param_types_java} }};
+        Object[] callArgs = new Object[paramTypes.length];
+        for (int i = 0; i < paramTypes.length; i++) {{
+            Object parsed = parse(lines.get(i));
+            callArgs[i] = convert(parsed, paramTypes[i]);
+        }}
+        Solution sol = new Solution();
+        Method m = findMethod(sol.getClass(), "{function_name}", paramTypes.length);
+        Object result = m.invoke(sol, callArgs);
+        System.out.println(toJson(result));
+    }}
+}}
+
+{student_code}
+"""
+
+
+def _java_harness(student_code: str, function_name: str, param_types: List[str]) -> str:
+    # Piston runs whichever class is declared first in the file, and all
+    # import statements must precede every class declaration — so the
+    # driver class goes first, and the student's own imports (if any) are
+    # hoisted up next to ours rather than left after it (verified against
+    # the real sandbox: either ordering mistake is a compile error, not a
+    # runtime one, so getting this wrong is not a silent-failure risk).
+    student_imports = "\n".join(_JAVA_IMPORT_RE.findall(student_code))
+    student_body = _JAVA_IMPORT_RE.sub("", student_code)
+    quoted_types = ", ".join(f'"{t}"' for t in param_types)
+    return _JAVA_HARNESS_TEMPLATE.format(
+        extra_imports=student_imports,
+        param_types_java=quoted_types,
+        function_name=function_name,
+        student_code=student_body,
+    )
+
+
 def wrap_code(student_code: str, language: str, function_meta: Optional[dict]) -> str:
     """Wrap function-style student code so it reads stdin and prints result.
-    Returns code unchanged when meta is missing or language is unsupported."""
+    Returns code unchanged when meta is missing, the language is unsupported,
+    or (Java only) the student's method signature can't be parsed — never
+    guesses a harness that could silently produce a wrong verdict."""
     if not function_meta or not function_meta.get("function_name"):
         return student_code
     fn = function_meta["function_name"]
@@ -148,7 +485,18 @@ def wrap_code(student_code: str, language: str, function_meta: Optional[dict]) -
         return _python_harness(student_code, fn, n)
     if language in ("javascript", "js", "node"):
         return _javascript_harness(student_code, fn, n)
-    # Java / C++ harnessing is non-trivial — fall through unchanged for now.
+    if language == "java":
+        param_types = _extract_java_param_types(student_code, fn)
+        if param_types is not None and len(param_types) == n:
+            return _java_harness(student_code, fn, param_types)
+        logger.warning(
+            "Java harness: could not resolve a %d-arg signature for function_name=%r; "
+            "running student code unwrapped (will fail with 'no main method' for "
+            "function-style problems).",
+            n, fn,
+        )
+        return student_code
+    # C++ harnessing is non-trivial — fall through unchanged for now.
     return student_code
 
 
@@ -233,4 +581,88 @@ async def run_test_cases(code: str, language: str, test_cases: List[Dict[str, An
         "total": total,
         "first_failure": first_failure,
         "error_output": first_failure.get("actual", "") if first_failure else "",
+    }
+
+
+async def run_visible_cases(code: str, language: str, test_cases: List[Dict[str, Any]], function_meta: Optional[dict] = None) -> dict:
+    """Run a small set of (caller-filtered, visible-only) test cases and
+    return full per-case detail — used by the /api/run "dry run" endpoint,
+    which needs the actual stdout for every case to render in the UI, not
+    just the first failure the way run_test_cases() (used by /api/submit)
+    does. The caller is responsible for making sure `test_cases` contains no
+    hidden cases before calling this."""
+    wrapped = wrap_code(code, language, function_meta)
+    results: List[Dict[str, Any]] = []
+    passed = 0
+    compile_error = False
+    busy = False
+
+    for tc in test_cases:
+        try:
+            result = await execute_on_piston(wrapped, language, stdin=tc.get("input", ""))
+        except PistonBusyError:
+            busy = True
+            break
+        except httpx.HTTPStatusError as e:
+            results.append({
+                "input": tc.get("input", ""),
+                "expected_output": tc.get("expected_output", ""),
+                "actual_output": str(e)[:400],
+                "passed": False,
+                "verdict": "runtime_error",
+            })
+            continue
+
+        run_result = result.get("run", {}) or {}
+        compile_result = result.get("compile", {}) or {}
+
+        if compile_result.get("code") and compile_result["code"] != 0:
+            compile_error = True
+            results.append({
+                "input": tc.get("input", ""),
+                "expected_output": tc.get("expected_output", ""),
+                "actual_output": compile_result.get("stderr", "Compilation failed"),
+                "passed": False,
+                "verdict": "compile_error",
+            })
+            break
+
+        if run_result.get("code") and run_result["code"] != 0:
+            results.append({
+                "input": tc.get("input", ""),
+                "expected_output": tc.get("expected_output", ""),
+                "actual_output": run_result.get("stderr", "Runtime error"),
+                "passed": False,
+                "verdict": "runtime_error",
+            })
+            continue
+
+        actual_raw = run_result.get("stdout", "")
+        ok = _normalize_for_compare(actual_raw) == _normalize_for_compare(tc.get("expected_output", ""))
+        if ok:
+            passed += 1
+        results.append({
+            "input": tc.get("input", ""),
+            "expected_output": tc.get("expected_output", ""),
+            "actual_output": actual_raw.strip(),
+            "passed": ok,
+            "verdict": "accepted" if ok else "wrong_answer",
+        })
+
+    total = len(test_cases)
+    if busy:
+        verdict = "sandbox_busy"
+    elif compile_error:
+        verdict = "compile_error"
+    elif passed == total and total > 0:
+        verdict = "accepted"
+    else:
+        verdict = next((r["verdict"] for r in results if not r["passed"]), "wrong_answer")
+
+    return {
+        "verdict": verdict,
+        "passed": passed,
+        "total": total,
+        "results": results,
+        "busy": busy,
     }

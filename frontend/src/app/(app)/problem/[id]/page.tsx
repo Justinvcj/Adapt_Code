@@ -151,6 +151,7 @@ export default function ProblemPage() {
   const [code, setCode] = useState<string>(starter('python'));
   const [attemptCount, setAttemptCount] = useState(1);
   const [compileErrors, setCompileErrors] = useState(0);
+  const [running, setRunning] = useState(false);
   const [timeOnTask, setTimeOnTask] = useState(0);
   const [hintsRevealed, setHintsRevealed] = useState<('nudge'|'scaffold'|'near_solution')[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
@@ -227,22 +228,73 @@ export default function ProblemPage() {
     );
   }
 
-  const runCode = () => {
+  const runCode = async () => {
+    if (!problem) return;
     setAttemptCount((n) => n + 1);
     setCTab('result');
+    setRunning(true);
+    setLastResult(null);
     setConBody(<div style={{ color: 'var(--tx-2)' }}>Running...</div>);
-    setTimeout(() => {
-      const inputLine = Object.entries(defaultInput).map(([k, v]) => `${k} = ${v}`).join(', ');
+
+    // Offline / no backend: there is nothing real to run against, so fall
+    // back to the static example display rather than fake a pass.
+    if (!API_ENABLED) {
+      setTimeout(() => {
+        const inputLine = Object.entries(defaultInput).map(([k, v]) => `${k} = ${v}`).join(', ');
+        setConBody(
+          <>
+            <div style={{ color: 'var(--tx-2)', fontWeight: 600, marginBottom: 8 }}>Offline — backend not configured</div>
+            <div className="cl">Input</div><div className="cv">{inputLine}</div>
+            <div className="cl">Expected</div><div className="cv" style={{ color: 'var(--tx)' }}>{defaultExpected}</div>
+          </>
+        );
+        setRunning(false);
+      }, 400);
+      return;
+    }
+
+    try {
+      const res = await problemsAPI.run({ problem_id: problem.slug, code, language: lang });
+      setRunning(false);
+      const isAccepted = res.verdict === 'accepted';
+      setLastResult({
+        event_id: '',
+        verdict: res.verdict,
+        runtime_ms: null,
+        test_cases_passed: res.passed,
+        test_cases_total: res.total,
+        source: 'run',
+      });
       setConBody(
         <>
-          <div style={{ color: 'var(--solved)', fontWeight: 600, marginBottom: 8 }}>✓ All test cases passed</div>
-          <div className="cl">Input</div><div className="cv">{inputLine}</div>
-          <div className="cl">Output</div><div className="cv" style={{ color: 'var(--tx)' }}>{defaultExpected}</div>
-          <div className="cl">Expected</div><div className="cv" style={{ color: 'var(--tx)' }}>{defaultExpected}</div>
+          {res.results.map((r, i) => (
+            <div key={i} style={{ marginBottom: 10 }}>
+              <div className="cl">Input</div><div className="cv">{r.input}</div>
+              <div className="cl">Output</div>
+              <div className="cv" style={{ color: r.passed ? 'var(--tx)' : 'var(--hard)' }}>{r.actual_output || '(no output)'}</div>
+              <div className="cl">Expected</div><div className="cv" style={{ color: 'var(--tx)' }}>{r.expected_output}</div>
+            </div>
+          ))}
         </>
       );
-      toast.success('All test cases passed');
-    }, 800);
+      if (isAccepted) {
+        toast.success(`${res.passed} of ${res.total} visible tests passed`);
+      } else {
+        toast.error('Not all visible tests passed');
+      }
+    } catch (err) {
+      setRunning(false);
+      setConBody(<div style={{ color: 'var(--hard)' }}>Could not run your code.</div>);
+      if (err instanceof ApiError && err.status === 401) {
+        toast.error('Sign in to run code');
+      } else if (err instanceof ApiError && err.status === 503) {
+        toast.error('Sandbox is busy — try again in a few seconds');
+      } else if (err instanceof ApiError && err.status === 429) {
+        toast.error('Too many runs — slow down a bit');
+      } else {
+        toast.error('Could not reach the sandbox');
+      }
+    }
   };
 
   // Map backend verdicts (snake_case) to the UI's display verdicts.
@@ -336,8 +388,8 @@ export default function ProblemPage() {
           </Link>
         )}
         <div className="pn-right">
-          <button className="pn-run" onClick={runCode} title="Run against the visible testcase (Ctrl/Cmd+Enter)">
-            <Play size={12} fill="currentColor" /> Run
+          <button className="pn-run" onClick={runCode} disabled={running} title="Run against the visible testcase (Ctrl/Cmd+Enter)">
+            <Play size={12} fill="currentColor" /> {running ? 'Running…' : 'Run'}
           </button>
           <button className="pn-submit" onClick={submitCode} title="Submit for grading">
             <ClipboardCheck size={14} /> Submit
@@ -568,13 +620,21 @@ export default function ProblemPage() {
                     const showDots = typeof total === 'number' && typeof passed === 'number' && total <= 24;
                     const showCount = typeof total === 'number' && typeof passed === 'number' && total > 24;
                     const np = lastResult.next_problem;
+                    // Run is a sandbox dry-run against the visible test case(s)
+                    // only — never show "next problem" / "back to learning" as
+                    // if the student had actually submitted for grading.
+                    const isRun = lastResult.source === 'run';
 
                     return (
                       <div className="wr-panel">
                         {/* verdict header */}
                         <div className={`wr-verdict ${isAccepted ? 'ok' : 'fail'}`}>
                           {isAccepted ? <Check size={16} /> : <X size={16} />}
-                          <span>{isAccepted ? 'Accepted' : (VERDICT_UI[lastResult.verdict] ?? lastResult.verdict)}</span>
+                          <span>
+                            {isAccepted
+                              ? (isRun ? 'Visible tests passed' : 'Accepted')
+                              : (VERDICT_UI[lastResult.verdict] ?? lastResult.verdict)}
+                          </span>
                           {typeof passed === 'number' && typeof total === 'number' && (
                             <span className="wr-counts">{passed} of {total} tests passed</span>
                           )}
@@ -623,7 +683,7 @@ export default function ProblemPage() {
                         )}
 
                         {/* next problem or back to learn */}
-                        {isAccepted && (
+                        {isAccepted && !isRun && (
                           <div className="wr-next">
                             {np?.id ? (
                               <Link href={`/problem/${np.id}`} className="btn btn-primary wr-next-btn">
