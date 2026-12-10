@@ -2390,6 +2390,144 @@ the Dec 9 CORS-fix entries above for why that's manual, not CI-triggered)
 and `migrations/008_leaderboard_opt_in.sql` needs applying to the dev
 Supabase project before any of this is live.
 
+### Dec 10 (roadmap sweep) — four parallel tracks against the Nov-16 audit, merged, migrated, deployed, and a new bug found and fixed live
+
+Asked to clear the entire remaining Nov-16 `AUDIT_FINDINGS.md` backlog "for
+real, no ifs and buts" and given free rein on resources, this ran as four
+parallel Claude Code sessions, each in its own git worktree to avoid file
+collisions, owning disjoint areas: (1) submit-pipeline integrity — F-01
+server-derived telemetry, F-03/F-04 write lockdown, F-05 anti-gaming +
+difficulty weighting, F-06/F-08 bandit reward attribution, F-07 per-student
+bandit state, F-11 atomic submission; (2) F-35 a real Run endpoint, F-14
+Piston back-pressure, F-15 the Java harness; (3) the F-17/F-18/F-25/F-28/F-34
+pass narrated immediately above; (4) F-21 schema consolidation, F-22
+dev-vs-prod, F-23 backups, F-24 the Tailscale key, F-33 cost guardrails.
+Each produced a hand-over note stating exactly what was proven vs. assumed,
+per the "no claiming done without a verify-by step" rule — full notes kept
+outside the repo (shared session-notes folder, not tracked).
+
+**Merge.** All four branches merged into `main` in dependency order (engine
+→ run/piston → auth/security → schema). Two real conflicts, both resolved
+by hand: `backend/app/main.py` (two branches each added an import/middleware
+registration — kept both) and `backend/schema.sql` (the schema-consolidation
+branch rewrote the whole file from a live introspection; the security
+branch's two-line `leaderboard_opt_in` diff was reapplied on top of the
+consolidated version afterward, and the new ledger file,
+`backend/migrations/README.md`, got a "Pending migrations" section listing
+all 6 unapplied files so the merge itself didn't create a new undocumented
+gap of the exact kind F-21 exists to close). Full suite after merge: 75/76
+backend tests passing (2 pre-existing, unrelated failures carried through
+unchanged), `npx tsc --noEmit` clean.
+
+**The schema-consolidation track's two most load-bearing findings, confirmed
+independently before acting on them:**
+- **F-22 is resolved as a fact, not a guess: there is no second Supabase
+  project.** `mcp__supabase__list_projects` shows 7 total projects on the
+  account; exactly one (`mnsuaqcrvnocvgbfreei`) matches this app's schema.
+  `CLAUDE.md`'s "use the dev project only" instruction had been describing
+  something that never existed — every migration this project has ever
+  run, including the ones in this entry, has run against production. Noted
+  in `CLAUDE.md`'s guardrails below.
+- **Two orphaned tables were live with wide-open RLS**: `public.profiles`
+  (Supabase's default Auth scaffold table, never adopted — the app uses
+  `public.users`) and `public.agent_params` (an early, abandoned per-action
+  bandit-parameter design from 2026-08-29, superseded by `agent_state`'s
+  JSON-blob design before this app ever shipped). Both had a single `FOR
+  ALL USING (true) WITH CHECK (true)` policy — any authenticated user could
+  read or write either table, including other users' rows, though neither
+  is referenced by any app code (confirmed by grep). The hand-over claimed
+  "both are empty"; live re-verification immediately before acting found
+  `profiles` genuinely empty (dropped) but `agent_params` holding its
+  original 5 seed rows from Aug 29 (the 5 LinUCB action names) — flagged
+  the discrepancy, got explicit confirmation, dropped only `profiles`;
+  `agent_params`'s fate is still open (not touched further in this entry).
+
+**Migrations applied to the live project** (the only one — see F-22 above),
+with explicit owner sign-off, in the order `backend/migrations/README.md`
+specifies: `2026_12_10_lock_down_student_writes.sql`,
+`2026_12_10_agent_state_version.sql`, `2026_12_10_bandit_decisions.sql`,
+`2026_12_10_active_problem_state_counters.sql`,
+`2026_12_10_record_submission_rpc.sql`, `008_leaderboard_opt_in.sql`. All
+six verified live immediately after (policy list is SELECT-only on the five
+locked-down tables, `has_table_privilege('authenticated', ..., 'INSERT')`
+returns `false`, both new RPCs and the new column exist). Backend redeployed
+to Cloud Run (`adaptcode-backend-00050-qsl`) right after, closing a window
+where the just-pushed frontend (Vercel auto-deploys on push to `main`) was
+briefly calling endpoints (`/api/run`, `/api/hints/reveal`,
+`/api/auth/refresh`, `/api/auth/preferences`) the still-old backend didn't
+have yet — checked first and confirmed low-risk (the frontend's CSRF header
+is only attached when a token exists, so it degrades to "new features
+404, core submit/login unaffected" rather than breaking the whole app, but
+the gap was closed within minutes regardless).
+
+**A new, real bug found by live verification after deploy, not by reading
+code.** Exercising the merged system end-to-end against production with a
+disposable test account (register → login → start → submit → resubmit →
+abandon → Java submit → the real next-problem→submit bandit loop) surfaced
+one the four parallel sessions' own unit tests couldn't have caught, because
+unit tests mocked exactly the function whose *contract* was the problem:
+`update_mastery(prior, w, concept)` blends between "correct" and "incorrect"
+BKT observation likelihoods using `w` — `w=0.0` is not "no evidence," it is
+"genuine evidence the student got it wrong," and correctly lowers mastery
+for that case (this is deliberate, existing, correct BKT behavior for a real
+wrong answer). Both `submit_code()`'s brand-new F-05 anti-gaming path
+(already-Accepted resubmission → zero additional evidence) and the
+pre-existing `abandon_problem()` were passing `0.0` to mean "no evidence
+either way," which the formula silently processed as a wrong answer,
+**actively lowering mastery** for resubmitting your own already-correct
+code or for simply abandoning a problem. Caught live: resubmitting the
+exact accepted `two-sum` solution dropped a test account's `hashing`
+mastery from `0.4955` to `0.2164` in one call. `update_mastery()` now takes
+`w: float | None`, where `None` is a true no-op (returns prior mastery
+unchanged); both call sites pass `None` for their respective no-evidence
+cases, `w`'s original value is still reported as `effective_weight` in the
+API response. A regression test
+(`test_update_mastery_none_is_true_noop`) asserts every prior-mastery value
+is returned unchanged under `None` and explicitly asserts `None` and `0.0`
+produce different results, so this can't silently regress back. Fixed,
+tested (75/76, same 2 pre-existing failures), redeployed
+(`gcloud builds submit`), and **re-verified live against production a
+second time** — the identical resubmission now returns `mastery_delta: 0.0`
+and an abandon leaves mastery bit-for-bit unchanged. Because
+`abandon_problem()`'s copy of this bug predates today and this project has
+no backups (see F-23 below), there is no way to know how many real
+students' mastery was quietly lowered by abandoning a problem before today;
+not something this entry can fix retroactively, flagged here so it isn't
+lost.
+
+**End-to-end live verification performed** (disposable account, production
+API, not mocks): registration/login return a real `csrf_token`; `/api/run`
+executes only the 3 visible cases while `/api/submit` on the same problem
+runs all 8 (confirms the hidden-test-case boundary F-35's new endpoint
+claims); a real Java submission to `two-sum` now grades `accepted`
+(previously **100% broken** — every Java function-style submission failed
+with "can't find main method," confirmed by the run-button track testing
+directly against the live Piston sandbox before writing the harness; this
+matters far more now that Java is one of only two offered languages per
+the "Dec 10 (later)" entry above); a full next-problem→submit loop produces
+a real per-student `agent_state` row (`version: 1`, keyed on the actual
+student UUID, not the old all-zero sentinel) and a `bandit_decisions` row
+that transitions `consumed: false → true` exactly when its matching problem
+is submitted.
+
+**Honestly still open, not done in this pass:**
+- `agent_params`'s fate (drop or keep) — owner decision pending.
+- F-23 (backups): a GitHub Actions workflow was written but has never
+  actually run — no `SUPABASE_DB_URL` secret exists yet. F-24 (Tailscale
+  key): expiry can only be confirmed in the Tailscale admin console (owner
+  login required) — the `TS_AUTHKEY` secret's Secret-Manager creation date
+  (2026-11-08) is a lower bound, not the real answer. F-33 (cost
+  guardrails): no GCP budget alert exists yet; exact console steps are in
+  the new `docs/roadmap/RUNBOOKS.md`.
+- F-17's "real Safari/third-party-cookie-blocked browser" check is still
+  reasoned-through, not hand-verified in that browser.
+- `abandon_problem()` still trusts the client's `hint_used`/
+  `attempt_count`/`compile_error_count` directly (flagged by the engine
+  track as a known, low-risk gap — abandon can't raise mastery either way).
+- No Java-catalog-wide QA pass analogous to `qa_full_catalog.py` has been
+  run — the Java harness is proven correct for the shapes tested, not for
+  all ~473 catalog rows' Java starters.
+
 ---
 
 ## Part 4 — The algorithms, down to the code
@@ -2982,7 +3120,12 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `0757f99` (2026-12-10, F-17 real CSRF protection
+**Last narrated commit:** `b2c680b` (2026-12-10, fixed `update_mastery()`
+treating "no evidence" (`w=0.0`) as "wrong answer" — see "Dec 10 (roadmap
+sweep)" above for the full writeup of the four-track merge, migrations,
+redeploy, and this bug's live discovery/fix/re-verification). Deployed to
+Cloud Run revision `adaptcode-backend-00050-qsl`. The prior narrated
+commit, `0757f99` (2026-12-10, F-17 real CSRF protection
 for the cross-site session cookie — see "Dec 10 (security pass)" above for
 the full writeup covering F-17/F-18/F-25/F-28/F-34 together). The prior
 narrated commit, `93451eb` (2026-12-10, dropped JavaScript/C++ down
