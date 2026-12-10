@@ -524,18 +524,31 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
     )
     return next_problem
 
+def _strip_answer_fields(problem: dict) -> dict:
+    """Remove hidden test cases and the reference solution before a problem
+    row leaves the server. Every endpoint that returns a problem to a student
+    must route through this — found 2026-12-10 that /api/diagnostic and
+    /api/problems/{id} were returning solution_code and hidden test cases
+    unfiltered (select("*")), letting any signed-in user read the answer."""
+    problem = dict(problem)
+    problem.pop("solution_code", None)
+    tcs = problem.get("test_cases")
+    if isinstance(tcs, list):
+        problem["test_cases"] = [tc for tc in tcs if not (isinstance(tc, dict) and tc.get("is_hidden"))]
+    return problem
+
 @router.get("/diagnostic")
 async def run_diagnostic(user: CurrentUser = Depends(get_current_user)):
     user_id = user.user_id
     diagnostic_concepts = ["basic_syntax", "loops", "arrays", "strings", "hashing"]
     problems = []
     supabase = get_supabase_user(user.jwt)
-    
+
     for concept in diagnostic_concepts:
         res = supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", "easy").limit(2).execute()
         if res.data:
-            problems.extend(res.data)
-            
+            problems.extend(_strip_answer_fields(p) for p in res.data)
+
     return {"diagnostic_problems": problems, "total": len(problems)}
 @router.get("/problems")
 async def get_all_problems():
@@ -598,8 +611,5 @@ async def get_single_problem(problem_id: str, user: CurrentUser = Depends(get_cu
     res = supabase.table("problems").select("*").eq("problem_id", pid).execute()
     if not res.data:
         raise HTTPException(status_code=404, detail="Problem not found")
-    problem = dict(res.data[0])
-    tcs = problem.get("test_cases") or []
-    if isinstance(tcs, list):
-        problem["test_cases"] = [tc for tc in tcs if not (isinstance(tc, dict) and tc.get("is_hidden"))]
+    problem = _strip_answer_fields(res.data[0])
     return {"status": "success", "problem": problem}
