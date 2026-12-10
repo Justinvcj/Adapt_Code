@@ -1,3 +1,10 @@
+-- PARTIAL / INCOMPLETE as of 2026-12-10: this file is accurate for the
+-- policies it contains (confirmed live), but it is missing the `problems`
+-- and `bkt_params` public-SELECT policies that are live in production and
+-- have no committed migration file at all. backend/schema.sql is now the
+-- consolidated, live-verified source of truth; see
+-- backend/migrations/README.md for the gap this file doesn't cover.
+
 -- Row Level Security for AdaptCode's student-owned tables.
 -- Safe to re-run: every policy is DROP IF EXISTS + CREATE.
 

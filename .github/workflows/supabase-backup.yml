@@ -1,0 +1,45 @@
+name: Supabase DB Backup
+
+# Zero-spend mitigation for F-23 (no backups / no point-in-time recovery on
+# Supabase's free tier). Runs a plain pg_dump against the production
+# connection string and keeps it as a GitHub Actions artifact for 90 days.
+#
+# STATUS AS OF THE COMMIT THAT ADDED THIS FILE: written, never run. It
+# needs a `SUPABASE_DB_URL` repository secret that does not exist yet (see
+# docs/roadmap/RUNBOOKS.md "F-23" for exactly how to add it and trigger a
+# first manual run). Do not treat backups as "handled" until that first
+# run has gone green in the Actions tab.
+#
+# This performs a read-only pg_dump — no DDL, no DML — so it does not
+# conflict with CLAUDE.md's "don't run migrations against production" rule.
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC daily
+  workflow_dispatch: {}
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Dump the database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -eu
+          if [ -z "${SUPABASE_DB_URL:-}" ]; then
+            echo "SUPABASE_DB_URL secret is not set — see docs/roadmap/RUNBOOKS.md 'F-23'." >&2
+            exit 1
+          fi
+          pg_dump "$SUPABASE_DB_URL" --no-owner --no-privileges -Fc -f backup.dump
+          ls -lh backup.dump
+
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-backup-${{ github.run_id }}
+          path: backup.dump
+          retention-days: 90
