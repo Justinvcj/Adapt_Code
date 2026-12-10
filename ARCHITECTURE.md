@@ -2,6 +2,13 @@
 
 **Last Updated:** 2026-09-23
 
+> **Stale (flagged 2026-11-16, banner added to this root copy 2026-12-10).**
+> This file predates the Cloud Run + EC2 + Tailscale deployment and still
+> describes Piston on `localhost`. `docs/ARCHITECTURE.md` already carries
+> this same banner; this root-level copy had not been updated to match. The
+> current as-built description and the target design are in
+> [`docs/roadmap/ARCHITECTURE.md`](docs/roadmap/ARCHITECTURE.md).
+
 AdaptCode is an intelligent tutoring system that evaluates student code submissions, tracks their knowledge probabilistically, and adaptively recommends their next practice problem.
 
 This document describes the implemented architecture.
