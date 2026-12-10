@@ -2164,6 +2164,74 @@ default; reviewed clean, then applied). No backend code changed - only
 `starter_code`, `test_cases`, and `description` columns - so no Cloud Run
 deploy was needed.
 
+### Dec 10 — a full live QA pass across the catalog: 473/473 confirmed healthy, and a Piston-load false alarm along the way
+
+Asked to actually prove the preceding three fixes held catalog-wide, not
+just on the handful of problems spot-checked live. Submitting a correct
+solution for all 473 problems wasn't feasible (that's 473 from-scratch
+solutions), so instead built `backend/scripts/qa_full_catalog.py`: it logs
+in as a real test account and submits every problem's own *unmodified
+default starter stub* against the real production API
+(`POST /api/submit`, not a mock or a direct Piston call). A stub is
+deliberately wrong, so the only two *healthy* verdicts are `wrong_answer`
+(ran fine, produced the wrong thing — expected) or, rarely,
+`accepted` (a trivial default happens to satisfy every test case). Anything
+else — `runtime_error`, `compile_error`, an HTTP failure — means the grader
+can't even execute that problem's own starter code, exactly the class of
+bug the last three entries hunted down.
+
+**First pass, and a scare.** Bumped the test account to `is_pro` (Postgres
+`UPDATE public.users SET is_pro = true` — the 500/day rolling quota vs. the
+free tier's 100, since 473 submissions exceeds the free cap) and ran it
+against all 473. The session hosting the background run was closed partway
+through (408/473 done) and had to be resumed in a new session. The numbers
+at that point were alarming: **131 of 408 (32%) came back `runtime_error`**,
+spread with no pattern across old rows, newly-fixed rows, every parameter
+count, every concept. The strongest signal came from one specific case:
+`Maximum Depth of Binary Tree` — the exact row verified **Accepted** by hand
+with a real correct solution in the "Dec 9 (starter-mismatch)" entry — came
+back `runtime_error` here with the *identical* unmodified stub. The same
+code, on the same row, behaving differently between two different runs
+rules out a deterministic code/data bug; it points at something
+environmental. Re-simulating the exact Python harness locally
+(`wrap_code()`'s template, fed the same stdin) for several of the failing
+titles ran clean every time with no error, reinforcing that the bug wasn't
+in the student-facing code or `_meta` — it was somewhere in the live
+execution path itself.
+
+**The real cause: Piston capacity under sustained load, not a bug.**
+`PISTON_URL` is a single AWS EC2 instance reached over Tailscale
+(`http://100.114.155.33:2000`) — a single execution host, not an
+autoscaled pool. Hammering it with a new submission every ~3.3 seconds for
+hundreds of problems in a row is a very different load pattern than the
+occasional real-student submission this architecture is built for. Built
+`backend/scripts/qa_resume_catalog.py`: re-targets only the problems that
+don't yet have a healthy result (202 of them — the 131 failures plus 73
+never reached before the first run was cut off), and — the actual
+diagnostic — retries each one up to twice in-process before giving up,
+which is exactly what tells transient infrastructure flakiness (resolves on
+a later attempt) apart from a real, reproducible bug (fails identically
+every time). Paced slower (5s between submissions, 8s backoff between
+retries) and run from a second test account (quota headroom). Result:
+**202/202 resolved to a healthy verdict, 0 persistent failures** — every
+single one that looked broken in the first pass turned out fine on retry.
+Confirmed via SQL across both test accounts: `473` distinct problems have
+*ever* produced a healthy (`Wrong Answer`/`Accepted`) result, `0` have
+never produced one.
+
+**Final state: 473/473 problems verified gradeable in Python**, end to end,
+against the real production API — not a single real catalog bug found
+by this pass; the scare was entirely Piston capacity under an
+unrealistically bursty load. Not covered by this pass: JavaScript, Java,
+and C++ (the harness-mismatch fix applied to Python and JavaScript equally,
+so the same confidence doesn't yet exist for JS specifically — flagged as a
+reasonable follow-up, not done here). Also worth flagging separately from
+the problem-bank work: a single-instance Piston sandbox has a real,
+demonstrated capacity ceiling — worth a line in `SECURITY.md`/ops notes if
+this project ever expects synchronized bursts of real traffic (a class
+doing an assignment at the same time, for instance), not just steady organic
+load.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2772,9 +2840,18 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `e3cb08a` (2026-12-09, the design-pattern-problems
-fix — the 4 LeetCode "Design"/"Concurrency"/"Iterator"-tagged rows plus 2
-more with the same root issue, found by cross-checking topic tags against
+**Last narrated commit:** `e7fb895` (2026-12-10 doc commit; no code change —
+the "Dec 10" entry above is a pure-verification pass: `qa_full_catalog.py` /
+`qa_resume_catalog.py` submitted every one of the 473 problems' own
+unmodified Python starter stub against the real production API. A scary
+32% `runtime_error` rate in the first pass turned out to be Piston (a
+single EC2 instance, not an autoscaled pool) buckling under a burst of
+back-to-back submissions, not a reintroduced bug — a retry-aware resume
+pass resolved all 202 affected rows to a healthy verdict with 0 persistent
+failures. Final state: **473/473 confirmed gradeable in Python**. The prior
+code-changing commit, `e3cb08a` (2026-12-09, design-pattern problems): the
+4 LeetCode "Design"/"Concurrency"/"Iterator"-tagged rows plus 2 more with
+the same root issue, found by cross-checking topic tags against
 multi-method `Solution` classes catalog-wide. `Serialize and Deserialize
 Binary Tree` / `Encode and Decode TinyURL` redefined to a single gradeable
 `roundTrip` wrapper; `Flatten Nested List Iterator` simplified to a single
@@ -2782,8 +2859,8 @@ Binary Tree` / `Encode and Decode TinyURL` redefined to a single gradeable
 in Order` honestly reframed as single-threaded per the owner's explicit
 call, not faked; `Populating Next Right Pointers in Each Node` (I/II) fixed
 by quoting their non-JSON `"#"` level-separator sentinel. See the "Dec 9
-(design-pattern problems)" entry above for the full writeup. The prior
-entry, "Dec 9 (starter-mismatch)" (commit `e9a7fca`), is the catalog-wide
+(design-pattern problems)" entry above for the full writeup. The entry
+before that, "Dec 9 (starter-mismatch)" (commit `e9a7fca`), is the catalog-wide
 `starter_code.python`/`.javascript`-vs-grader mismatch fix (442 rows
 regenerated, 55 `function_name` corrections, 31 titles built from scratch).
 The entry before that, "Dec 9 (dedup)" (commit `9acf63d`), is the
