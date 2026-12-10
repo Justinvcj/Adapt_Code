@@ -234,6 +234,13 @@ async def submit_code(
     user_id = getattr(user, "user_id", str(user))
     user_jwt = getattr(user, "jwt", "")
 
+    # Only Python and Java are offered to students (2026-12-10): JavaScript
+    # and C++ were dropped to cut load on the single-EC2-instance Piston
+    # sandbox, which was already seen saturating under submission bursts
+    # (see docs/PROJECT_HISTORY.md "Dec 9 (night)"/the dedup QA pass).
+    if req.language not in ("python", "java"):
+        raise HTTPException(status_code=400, detail=f"Unsupported language: {req.language}")
+
     # Enforce daily submit quota (Requirement R2)
     quota = check_submit_quota(user_id)
     if not quota.allowed:

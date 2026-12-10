@@ -134,9 +134,10 @@ export default function ProblemPage() {
   }, [slug]);
 
   const concept = problem ? CONCEPT_BY_ID[problem.concept] : undefined;
-  // Every problem now ships starters in all four languages, so the picker
-  // shows them unconditionally (see PR #27).
-  const LANGS = ['java', 'python', 'javascript', 'cpp'] as const;
+  // Only Python and Java are offered (2026-12-10): JavaScript and C++ were
+  // dropped to cut submission load on the single-EC2-instance Piston sandbox.
+  // The backend rejects any other language with a 400.
+  const LANGS = ['python', 'java'] as const;
   const [pTab, setPTab] = useState<'desc' | 'hints' | 'explanation' | 'solutions' | 'submissions'>('desc');
   useEffect(() => {
     const h = typeof window !== 'undefined' ? window.location.hash.slice(1) : '';
@@ -147,7 +148,7 @@ export default function ProblemPage() {
   const [cTab, setCTab] = useState<'tc' | 'result'>('tc');
   const [lang, setLang] = useState<string>('python');
   const starter = (l: string) => problem?.starter[l as 'java' | 'python' | 'javascript' | 'cpp'] ?? '';
-  const [code, setCode] = useState<string>(starter('java'));
+  const [code, setCode] = useState<string>(starter('python'));
   const [attemptCount, setAttemptCount] = useState(1);
   const [compileErrors, setCompileErrors] = useState(0);
   const [timeOnTask, setTimeOnTask] = useState(0);
