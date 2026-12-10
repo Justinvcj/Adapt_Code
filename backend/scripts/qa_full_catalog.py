@@ -102,6 +102,15 @@ def main() -> int:
     if login_resp.status_code != 200:
         print(f"LOGIN FAILED: {login_resp.status_code} {login_resp.text[:400]}")
         return 1
+    # F-17 (2026-12-10): /api/submit now requires an X-CSRF-Token header
+    # matching the adaptcode_csrf cookie on every state-changing request, or
+    # the CSRF middleware 403s it outright before the route ever runs. The
+    # token comes back in login's JSON body.
+    csrf_token = login_resp.json().get("csrf_token")
+    if not csrf_token:
+        print("LOGIN OK but no csrf_token in response body — can't submit anything.")
+        return 1
+    session.headers["X-CSRF-Token"] = csrf_token
     print("Logged in OK.")
 
     results = []
