@@ -10,6 +10,22 @@
 export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '');
 export const API_ENABLED = Boolean(API_BASE);
 
+/**
+ * F-17: CSRF token cache. The backend hands this back in the JSON body of
+ * login / supabase-callback / refresh / me (it also sets the same value as
+ * a non-httpOnly adaptcode_csrf cookie, but that cookie belongs to the API's
+ * own origin — this frontend page can't read it via document.cookie across
+ * origins, so the body is the only way this code ever sees the value). Kept
+ * in memory only, not localStorage/sessionStorage: it's re-synced from /me
+ * on every page load, and persisting it would outlive a cleared session.
+ * Every state-changing request (core/csrf.py's middleware) must echo it as
+ * the X-CSRF-Token header or the backend 403s.
+ */
+let csrfToken: string | null = null;
+export function setCsrfToken(token: string | null) {
+  csrfToken = token;
+}
+
 export class ApiOffline extends Error {
   constructor() {
     super('Backend not configured (NEXT_PUBLIC_API_URL is unset).');
@@ -38,6 +54,8 @@ async function request<T>(path: string, opts: FetchOpts = {}): Promise<T> {
 
   const { json, headers = {}, body, ...init } = opts;
   const url = `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+  const method = (init.method || 'GET').toUpperCase();
+  const isStateChanging = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
 
   const res = await fetch(url, {
     ...init,
@@ -45,6 +63,7 @@ async function request<T>(path: string, opts: FetchOpts = {}): Promise<T> {
     headers: {
       Accept: 'application/json',
       ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(isStateChanging && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       ...headers,
     },
     body: json !== undefined ? JSON.stringify(json) : body,
@@ -86,12 +105,13 @@ export type ApiUser = {
 };
 
 export const authAPI = {
-  me:       () => api.get<{ status: string; user: ApiUser }>('/api/auth/me'),
-  login:    (email: string, password: string) => api.post<unknown>('/api/auth/login', { email, password }),
+  me:       () => api.get<{ status: string; user: ApiUser; csrf_token: string }>('/api/auth/me'),
+  login:    (email: string, password: string) =>
+    api.post<{ status: string; csrf_token: string }>('/api/auth/login', { email, password }),
   register: (email: string, password: string, display_name?: string, turnstile_token?: string) =>
     api.post<unknown>('/api/auth/register', { email, password, display_name, turnstile_token }),
   logout:   () => api.post<unknown>('/api/auth/logout'),
-  refresh:  () => api.post<{ status: string }>('/api/auth/refresh'),
+  refresh:  () => api.post<{ status: string; csrf_token?: string }>('/api/auth/refresh'),
   identities:     () => api.get<{ status: string; providers: string[] }>('/api/auth/identities'),
   unlinkIdentity: (provider: string) =>
     api.post<{ status: string }>('/api/auth/unlink-identity', { provider }),

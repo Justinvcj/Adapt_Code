@@ -1,6 +1,6 @@
 "use client";
 import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
-import { authAPI, type ApiUser, ApiError, ApiOffline, API_ENABLED } from './api';
+import { authAPI, setCsrfToken, type ApiUser, ApiError, ApiOffline, API_ENABLED } from './api';
 
 type Status = 'loading' | 'authed' | 'anonymous' | 'offline';
 
@@ -22,11 +22,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     if (!API_ENABLED) { setStatus('offline'); return; }
     try {
-      const { user } = await authAPI.me();
+      const { user, csrf_token } = await authAPI.me();
       setUser(user);
+      setCsrfToken(csrf_token);
       setStatus('authed');
     } catch (e) {
       setUser(null);
+      setCsrfToken(null);
       if (e instanceof ApiOffline) setStatus('offline');
       else setStatus('anonymous');
     }
@@ -44,7 +46,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (status !== 'authed') return;
     const REFRESH_INTERVAL_MS = 20 * 60 * 1000; // 1/3 of the 1h access_token lifetime
     const id = setInterval(() => {
-      authAPI.refresh().catch(() => { /* best-effort; next real call will 401 if truly expired */ });
+      authAPI.refresh()
+        .then((r) => { if (r.csrf_token) setCsrfToken(r.csrf_token); })
+        .catch(() => { /* best-effort; next real call will 401 if truly expired */ });
     }, REFRESH_INTERVAL_MS);
     return () => clearInterval(id);
   }, [status]);
@@ -71,6 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try { await authAPI.logout(); } catch { /* best-effort */ }
     setUser(null);
+    setCsrfToken(null);
     setStatus('anonymous');
   }, []);
 

@@ -32,6 +32,54 @@ def _set_session_cookie(resp: JSONResponse, access_token: str) -> None:
         path="/",
     )
 
+CSRF_COOKIE_NAME = "adaptcode_csrf"
+
+
+def _new_csrf_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _set_csrf_cookie(resp: JSONResponse, token: str) -> None:
+    """
+    F-17: adaptcode_session is SameSite=None in prod (frontend on
+    adapt-code.vercel.app, API on *.a.run.app are different sites — a
+    genuinely same-origin cookie isn't possible without moving off the
+    locked Vercel+Cloud Run split), so it rides along with cross-site
+    requests to the API by default. This is the other half of that: a
+    random token set as its own cookie AND handed back in the JSON body
+    (see callers — the token must be generated before the JSONResponse's
+    body is built, so this only sets the cookie), so the frontend can echo
+    it as the X-CSRF-Token header on every state-changing request (see
+    lib/api.ts). core/csrf.py's middleware then 403s any state-changing
+    /api/* request made with an adaptcode_session cookie unless that
+    header matches this cookie's current value. A malicious third-party
+    page can ride the ambient session cookie (that's the CSRF primitive),
+    but it has no way to read this cookie's value or the token handed back
+    in the body to set a matching header — same-origin policy blocks both.
+    """
+    is_prod = settings.ENV in {"production", "staging"}
+    resp.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=token,
+        max_age=60 * 60,
+        httponly=False,
+        secure=is_prod,
+        samesite="none" if is_prod else "lax",
+        path="/",
+    )
+
+
+def _clear_csrf_cookie(resp: JSONResponse) -> None:
+    is_prod = settings.ENV in {"production", "staging"}
+    resp.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        path="/",
+        secure=is_prod,
+        httponly=False,
+        samesite="none" if is_prod else "lax",
+    )
+
+
 REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days
 
 
@@ -206,14 +254,17 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
     # 3) best-effort audit via direct Postgres (bypasses PostgREST role drift)
     audit_log("login_success", actor=user_id)
 
-    # 4) issue the session cookie
+    # 4) issue the session cookie (+ the CSRF cookie/token pair, F-17)
+    csrf_token = _new_csrf_token()
     json_resp = JSONResponse({
         "status": "success",
         "user_id": user_id,
         "display_name": display_name,
         "is_pro": is_pro,
+        "csrf_token": csrf_token,
     })
     _set_session_cookie(json_resp, access_token)
+    _set_csrf_cookie(json_resp, csrf_token)
     if getattr(res.session, "refresh_token", None):
         _set_refresh_cookie(json_resp, res.session.refresh_token)
     return json_resp
@@ -289,13 +340,16 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
 
     audit_log("oauth_login", actor=user_id)
 
+    csrf_token = _new_csrf_token()
     json_resp = JSONResponse({
         "status": "success",
         "user_id": user_id,
         "display_name": display_name,
         "is_pro": is_pro,
+        "csrf_token": csrf_token,
     })
     _set_session_cookie(json_resp, req.access_token)
+    _set_csrf_cookie(json_resp, csrf_token)
     if req.refresh_token:
         _set_refresh_cookie(json_resp, req.refresh_token)
     return json_resp
@@ -332,10 +386,13 @@ async def refresh_session(request: Request) -> Any:
         resp = JSONResponse({"status": "error", "detail": "Session expired."}, status_code=401)
         _clear_session_cookie(resp)
         _clear_refresh_cookie(resp)
+        _clear_csrf_cookie(resp)
         return resp
 
-    json_resp = JSONResponse({"status": "success"})
+    csrf_token = _new_csrf_token()
+    json_resp = JSONResponse({"status": "success", "csrf_token": csrf_token})
     _set_session_cookie(json_resp, res.session.access_token)
+    _set_csrf_cookie(json_resp, csrf_token)
     if getattr(res.session, "refresh_token", None):
         _set_refresh_cookie(json_resp, res.session.refresh_token)
     return json_resp
@@ -354,10 +411,30 @@ async def logout(response: Response, user: CurrentUser = Depends(get_current_use
     resp = JSONResponse({"status": "success"})
     _clear_session_cookie(resp)
     _clear_refresh_cookie(resp)
+    _clear_csrf_cookie(resp)
     return resp
 
+def _sync_csrf_token(request: Request, response: Response) -> str:
+    """
+    F-17: the frontend only holds the CSRF token in memory (it can't read
+    the adaptcode_csrf cookie itself — different site — see
+    _set_csrf_cookie), so a page reload loses it even though the cookie
+    and the underlying session both survive. /me is called on every app
+    load to restore auth state, so it re-hands back whatever token is
+    already live in the cookie (minting one only if there somehow isn't
+    one yet) rather than rotating it every load.
+    """
+    existing = request.cookies.get(CSRF_COOKIE_NAME)
+    if existing:
+        return existing
+    token = _new_csrf_token()
+    _set_csrf_cookie(response, token)
+    return token
+
+
 @router.get("/me")
-async def get_me(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
+async def get_me(request: Request, response: Response, user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
+    csrf_token = _sync_csrf_token(request, response)
     # If the users-table row exists we return it. If not (demo-mode registration
     # couldn't upsert because of schema drift), return a stub derived from the JWT
     # claims so the frontend still has a signed-in user to render against.
@@ -365,7 +442,7 @@ async def get_me(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any
         supabase = get_supabase_admin()
         res = supabase.table("users").select("user_id, email, display_name, role, is_pro, leaderboard_opt_in, created_at").eq("user_id", user.user_id).execute()
         if res.data:
-            return {"status": "success", "user": res.data[0]}
+            return {"status": "success", "user": res.data[0], "csrf_token": csrf_token}
     except Exception:
         logger.error("users table lookup failed in /me", exc_info=True)
 
@@ -373,7 +450,7 @@ async def get_me(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any
     try:
         auth_user = get_supabase_admin().auth.admin.get_user_by_id(user.user_id)
         u = auth_user.user if auth_user else None
-        return {"status": "success", "user": {
+        return {"status": "success", "csrf_token": csrf_token, "user": {
             "user_id": user.user_id,
             "email": (u and u.email) or None,
             "display_name": (u and u.user_metadata.get("display_name")) or "User",
@@ -384,7 +461,7 @@ async def get_me(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any
         }}
     except Exception:
         logger.error("auth.admin.get_user_by_id failed in /me", exc_info=True)
-        return {"status": "success", "user": {
+        return {"status": "success", "csrf_token": csrf_token, "user": {
             "user_id": user.user_id, "email": None, "display_name": "User",
             "role": "student", "is_pro": False, "leaderboard_opt_in": False, "created_at": None,
         }}
@@ -505,6 +582,7 @@ async def delete_account(response: Response, user: CurrentUser = Depends(get_cur
     resp = JSONResponse({"status": "success"})
     _clear_session_cookie(resp)
     _clear_refresh_cookie(resp)
+    _clear_csrf_cookie(resp)
     return resp
 
 
