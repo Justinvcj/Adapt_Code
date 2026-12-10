@@ -116,12 +116,33 @@ export type SubmitResponse = {
   next_problem?: { id?: string; title?: string; concept?: string; difficulty?: string } | null;
   effective_weight?: number;
   explanation_status?: string;
+  // 'run' vs 'submit' (default) — the Run button fills this with 'run' so the
+  // result panel knows NOT to show mastery-gain / next-problem UI for what
+  // is only a sandbox dry-run against the visible test case(s), never the
+  // real grading pass.
+  source?: 'run' | 'submit';
+};
+
+export type RunRequest = { problem_id: string; code: string; language: string };
+export type RunCaseResult = {
+  input: string;
+  expected_output: string;
+  actual_output: string;
+  passed: boolean;
+  verdict: string;
+};
+export type RunResponse = {
+  verdict: 'accepted' | 'wrong_answer' | 'runtime_error' | 'compile_error';
+  passed: number;
+  total: number;
+  results: RunCaseResult[];
 };
 
 export const problemsAPI = {
   start:    (problem_id: string) => api.post<{ status: string }>('/api/start', { problem_id }),
   abandon:  (problem_id: string) => api.post<{ status: string }>('/api/abandon', { problem_id }),
   submit:   (req: SubmitRequest) => api.post<SubmitResponse>('/api/submit', req),
+  run:      (req: RunRequest) => api.post<RunResponse>('/api/run', req),
   next:     () => api.get<{ problem_id: string }>('/api/next-problem'),
   list:     () => api.get<{ status: string; data: ApiProblemSummary[] }>('/api/problems'),
   get:      (id: string) => api.get<{ status: string; problem: ApiProblem }>(`/api/problems/${id}`),
