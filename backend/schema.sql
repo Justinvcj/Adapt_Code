@@ -80,29 +80,32 @@ CREATE TABLE active_problem_state (
 );
 
 -- 8. Leaderboard RPC
+-- Opt-in only (users.leaderboard_opt_in, default FALSE — see
+-- migrations/008_leaderboard_opt_in.sql) and no longer returns user_id:
+-- display_name + rank is enough for a leaderboard, and the previous version
+-- exposed internal user_id to any unauthenticated caller (F-25).
 CREATE OR REPLACE FUNCTION get_leaderboard_stats()
 RETURNS TABLE (
-    user_id UUID,
     display_name TEXT,
     solved_count BIGINT,
     avg_mastery NUMERIC
 ) AS \$\$
 BEGIN
     RETURN QUERY
-    SELECT 
-        u.user_id,
+    SELECT
         u.display_name,
         COUNT(DISTINCT e.problem_id) AS solved_count,
         COALESCE(AVG(m.mastery_probability), 0) AS avg_mastery
     FROM users u
     LEFT JOIN session_events e ON u.user_id = e.student_id AND e.final_verdict = 'Accepted'
     LEFT JOIN mastery_scores m ON u.user_id = m.student_id
+    WHERE u.leaderboard_opt_in = TRUE
     GROUP BY u.user_id, u.display_name
     HAVING COUNT(DISTINCT e.problem_id) > 0 OR COALESCE(AVG(m.mastery_probability), 0) > 0
     ORDER BY solved_count DESC, avg_mastery DESC
     LIMIT 50;
 END;
-\$\$ LANGUAGE plpgsql;
+\$\$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 
 -- 9. Explanations Table (Added via Fix N8)
@@ -120,6 +123,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_explanations_event_unique ON explanations(
 
 -- 10. Users Table Alteration (Added via Fix N8)
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_pro BOOLEAN DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS leaderboard_opt_in BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- 11. Performance Indexes (Added via Fix N6)
 CREATE INDEX IF NOT EXISTS idx_session_events_student_id ON session_events(student_id);

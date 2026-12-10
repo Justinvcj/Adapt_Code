@@ -15,7 +15,7 @@
 ## Backend wiring rules
 - Secrets live ONLY in `backend/.env` and `frontend/.env.local`. Never commit them.
 - Frontend never reads `SUPABASE_SERVICE_KEY` — only the anon key, and only if truly needed; prefer going through FastAPI.
-- Frontend ↔ FastAPI auth is a session cookie (`adaptcode_session`, httpOnly, strict). Every fetch MUST use `credentials: 'include'`.
+- Frontend ↔ FastAPI auth is a session cookie (`adaptcode_session`, httpOnly, `SameSite=none` in prod since the frontend and API are different sites — NOT `strict`, that was a stale claim fixed 2026-12-10). Every fetch MUST use `credentials: 'include'`. Because the cookie is cross-site, every state-changing (non-GET) call also MUST send the CSRF token from `authAPI`'s last response as an `X-CSRF-Token` header — `frontend/src/lib/api.ts`'s shared `request()` does this automatically via `setCsrfToken()`/the in-memory cache, so just use `api.get/post/patch/del`, never a raw `fetch()`, for anything that talks to the backend. See `backend/app/core/csrf.py`.
 - Keep offline fallback working: if `NEXT_PUBLIC_API_URL` is unset or the API 5xxs, UI must still render with mocks (never crash the page).
 
 ## Guardrails

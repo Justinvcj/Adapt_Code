@@ -47,6 +47,7 @@ from app.routers.potd import router as potd_router
 from app.routers.checkout import router as checkout_router
 from app.core.rate_limit import setup_rate_limiting
 from app.services.piston import PistonBusyError
+from app.core.csrf import CSRFMiddleware
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request
@@ -82,6 +83,7 @@ app = FastAPI(
 setup_rate_limiting(app)
 
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(CSRFMiddleware)
 
 from fastapi.responses import JSONResponse
 

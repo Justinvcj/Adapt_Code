@@ -56,8 +56,23 @@ frontend never holds the Supabase service key; it holds only the anon key
   must include both. A `gcloud --update-env-vars` call with commas inside
   the value needs the `^@^` separator prefix, e.g.
   `--update-env-vars='^@^FRONTEND_URL=https://adapt-code.vercel.app,https://adaptcode.vercel.app'`.
-- ✅ **Session cookie hardened.** `httpOnly`, `secure`, `SameSite=strict`;
-  CSRF token issued separately. See [backend/app/routers/auth.py](backend/app/routers/auth.py).
+- ✅ **Session cookie hardened, with real CSRF protection.** The frontend
+  (`adapt-code.vercel.app`) and the API (`*.a.run.app`) are different sites,
+  so a genuinely same-origin, `SameSite=strict` cookie isn't possible
+  without moving off the locked Vercel + Cloud Run split — `adaptcode_session`
+  is `httpOnly`, `secure`, `SameSite=none` in production, which on its own
+  would be cross-site-request-forgeable. The actual mitigation (added
+  2026-12-10, F-17) is a synchronizer/double-submit CSRF token: login, the
+  OAuth callback, `/api/auth/refresh`, and `/api/auth/me` each hand back a
+  `csrf_token` in the JSON body AND set the same value as a separate,
+  non-httpOnly `adaptcode_csrf` cookie. `app/core/csrf.py`'s middleware
+  403s any state-changing `/api/*` request made with a session cookie
+  unless its `X-CSRF-Token` header matches that cookie's current value. A
+  forged cross-site request rides the ambient session cookie but has no
+  way to read the CSRF cookie's value or the token handed back in a body
+  it can't see, so it can't produce a matching header. See
+  [backend/app/routers/auth.py](backend/app/routers/auth.py) and
+  [backend/app/core/csrf.py](backend/app/core/csrf.py).
 - ✅ **Security headers everywhere.** `X-Content-Type-Options`, `X-Frame-Options:
   DENY`, HSTS with `includeSubDomains`, legacy `X-XSS-Protection`.
 - ✅ **CSP on the frontend** blocks inline scripts except where Next.js nonces

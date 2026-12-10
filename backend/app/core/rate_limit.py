@@ -16,6 +16,17 @@ for c in re.split(r"[,;]", getattr(settings, "TRUSTED_PROXY_CIDRS", "") or ""):
             pass
 
 def get_real_ip(request: Request) -> str:
+    # Defense-in-depth re-check of the same TRUSTED_PROXY_CIDRS uvicorn's
+    # ProxyHeadersMiddleware was just told to honor via entrypoint.sh's
+    # --forwarded-allow-ips. By the time this runs, request.client.host has
+    # ALREADY been rewritten by that middleware to the real client IP (if the
+    # direct TCP peer was a trusted proxy) or left as the direct peer
+    # (otherwise) — see entrypoint.sh for why --forwarded-allow-ips="*" made
+    # this check meaningless (it let uvicorn rewrite scope["client"] from
+    # ANY peer using the attacker-controlled left-most X-Forwarded-For
+    # entry, before this function ever ran). This function's own logic now
+    # mostly just re-confirms uvicorn's result; it still matters for local
+    # dev / tests run without --proxy-headers.
     peer = request.client.host if request.client else "0.0.0.0"
     try:
         peer_ip = ipaddress.ip_address(peer)

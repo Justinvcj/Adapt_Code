@@ -35,7 +35,11 @@ export default function LeaderboardPage() {
     return () => { cancelled = true; };
   }, []);
 
-  const myRow = user ? rows.find((r) => r.user_id === user.user_id) : null;
+  // F-25: the leaderboard API no longer returns user_id (it only exposes
+  // display_name + rank to unauthenticated callers), so "is this me" is now
+  // a best-effort match on display_name — it can't be exact if two opted-in
+  // users share a display name.
+  const myRow = user ? rows.find((r) => r.display_name === user.display_name) : null;
 
   return (
     <>
@@ -84,9 +88,9 @@ export default function LeaderboardPage() {
                 <div className="ac-podium">
                   {[rows[1], rows[0], rows[2]].map((r) => {
                     const name = r.display_name || 'anonymous';
-                    const isMe = user && r.user_id === user.user_id;
+                    const isMe = user && r.display_name === user.display_name;
                     return (
-                      <div key={r.user_id} className={`ac-podium-step p${r.rank}`}>
+                      <div key={r.rank} className={`ac-podium-step p${r.rank}`}>
                         <span className="ac-podium-avatar">{name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}</span>
                         <b>{name}{isMe ? ' (you)' : ''}</b>
                         <span className="ac-podium-meta">{r.solved_count} solved</span>
@@ -107,10 +111,10 @@ export default function LeaderboardPage() {
                 </thead>
                 <tbody>
                   {(rows.length >= 3 ? rows.slice(3) : rows).map((r) => {
-                    const isMe = user && r.user_id === user.user_id;
+                    const isMe = user && r.display_name === user.display_name;
                     const name = r.display_name || 'anonymous';
                     return (
-                      <tr key={r.user_id} style={isMe ? { background: 'rgba(var(--accent-rgb),.08)' } : undefined}>
+                      <tr key={r.rank} style={isMe ? { background: 'rgba(var(--accent-rgb),.08)' } : undefined}>
                         <td style={{ fontWeight: 600 }}>
                           {r.rank}
                         </td>
