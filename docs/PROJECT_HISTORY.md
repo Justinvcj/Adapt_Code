@@ -2840,7 +2840,7 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `e7fb895` (2026-12-10 doc commit; no code change —
+**Last narrated commit:** `f4d2bc0` (2026-12-10, the full-catalog QA scripts —
 the "Dec 10" entry above is a pure-verification pass: `qa_full_catalog.py` /
 `qa_resume_catalog.py` submitted every one of the 473 problems' own
 unmodified Python starter stub against the real production API. A scary
