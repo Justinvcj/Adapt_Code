@@ -18,6 +18,7 @@ import HintsPanel from '@/components/adapt/HintsPanel';
 import ExplanationPanel, { type Submission } from '@/components/adapt/ExplanationPanel';
 import SubmissionsList from '@/components/adapt/SubmissionsList';
 import { problemsAPI, API_ENABLED, ApiError, ApiOffline, type SubmitResponse } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
@@ -72,6 +73,7 @@ function adaptBackendProblem(b: MinimalBackendProblem, slug: string, fallback?: 
 export default function ProblemPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const { status: authStatus } = useAuth();
   const slug = params?.id || '';
   const staticFallback = PROBLEM_BANK[slug];
   const [problem, setProblem] = useState<Problem | undefined>(staticFallback);
@@ -118,9 +120,18 @@ export default function ProblemPage() {
   // if the student navigates away without submitting. The backend uses the
   // start_time it stores to clamp client-reported time_on_task_seconds in
   // /api/submit (prevents spoofing the reward signal).
+  //
+  // Gated on authStatus !== 'loading': AuthProvider's own mount effect
+  // fetches /api/auth/me and only then sets the in-memory CSRF token
+  // (lib/api.ts's setCsrfToken) that this POST needs. On a fresh/hard page
+  // load both effects fire at the same time, and without this gate /api/start
+  // can race ahead of that token being set and get a 403 "CSRF token missing
+  // or invalid" — caught and ignored either way (so no visible symptom), but
+  // it silently drops the server-side start_time for that attempt. Confirmed
+  // live via a real browser console 2026-12-10.
   const submittedRef = useRef(false);
   useEffect(() => {
-    if (!API_ENABLED || !slug) return;
+    if (!API_ENABLED || !slug || authStatus === 'loading') return;
     let cancelled = false;
     (async () => {
       try { await problemsAPI.start(slug); } catch { /* 401 anon, or offline — fine */ }
@@ -131,7 +142,7 @@ export default function ProblemPage() {
       // Fire-and-forget: the page is unmounting; we don't need to await.
       problemsAPI.abandon(slug).catch(() => { /* ignore */ });
     };
-  }, [slug]);
+  }, [slug, authStatus]);
 
   const concept = problem ? CONCEPT_BY_ID[problem.concept] : undefined;
   // Only Python and Java are offered (2026-12-10): JavaScript and C++ were

@@ -50,7 +50,14 @@ const TURNSTILE_HOST = 'https://challenges.cloudflare.com';
 const CSP = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${MONACO_CDN} ${TURNSTILE_HOST}`,
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  // Monaco also loads its own editor.main.css from jsdelivr at runtime (the
+  // MONACO_CDN comment above only mentioned the loader/workers) — without
+  // this it's silently CSP-blocked, confirmed live 2026-12-10 via a real
+  // browser console ("violates ... style-src"). The editor still partially
+  // renders off Monaco's inline-injected tokenizer styles (unsafe-inline
+  // covers those), which is why this wasn't obviously broken, but editor
+  // chrome/theme CSS was missing until this was added.
+  `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com ${MONACO_CDN}`,
   `connect-src ${connectSrc} ${MONACO_CDN}`,
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob:",
