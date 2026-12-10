@@ -285,7 +285,7 @@ async def get_me(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any
     # claims so the frontend still has a signed-in user to render against.
     try:
         supabase = get_supabase_admin()
-        res = supabase.table("users").select("user_id, email, display_name, role, is_pro, created_at").eq("user_id", user.user_id).execute()
+        res = supabase.table("users").select("user_id, email, display_name, role, is_pro, leaderboard_opt_in, created_at").eq("user_id", user.user_id).execute()
         if res.data:
             return {"status": "success", "user": res.data[0]}
     except Exception:
@@ -301,14 +301,33 @@ async def get_me(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any
             "display_name": (u and u.user_metadata.get("display_name")) or "User",
             "role": "student",
             "is_pro": False,
+            "leaderboard_opt_in": False,
             "created_at": (u and str(u.created_at)) or None,
         }}
     except Exception:
         logger.error("auth.admin.get_user_by_id failed in /me", exc_info=True)
         return {"status": "success", "user": {
             "user_id": user.user_id, "email": None, "display_name": "User",
-            "role": "student", "is_pro": False, "created_at": None,
+            "role": "student", "is_pro": False, "leaderboard_opt_in": False, "created_at": None,
         }}
+
+
+class PreferencesRequest(BaseModel):
+    leaderboard_opt_in: bool
+
+
+@router.patch("/preferences")
+async def update_preferences(req: PreferencesRequest, user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
+    """F-25: leaderboard visibility is opt-in (default FALSE). This is the
+    only way a user's name/solve-count become visible to the public,
+    unauthenticated /api/leaderboard endpoint."""
+    admin = get_supabase_admin()
+    try:
+        admin.table("users").update({"leaderboard_opt_in": req.leaderboard_opt_in}).eq("user_id", user.user_id).execute()
+    except Exception:
+        logger.error("update_preferences failed", exc_info=True)
+        raise HTTPException(status_code=500, detail="Could not update preferences.")
+    return {"status": "success", "leaderboard_opt_in": req.leaderboard_opt_in}
 
 
 class UnlinkIdentityRequest(BaseModel):

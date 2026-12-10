@@ -81,6 +81,7 @@ export type ApiUser = {
   display_name: string | null;
   role: string | null;
   is_pro: boolean;
+  leaderboard_opt_in: boolean;
   created_at: string;
 };
 
@@ -99,6 +100,8 @@ export const authAPI = {
     data: Record<string, unknown>;
   }>('/api/auth/export'),
   deleteAccount:  () => api.del<{ status: string }>('/api/auth/account'),
+  updatePreferences: (leaderboard_opt_in: boolean) =>
+    api.patch<{ status: string; leaderboard_opt_in: boolean }>('/api/auth/preferences', { leaderboard_opt_in }),
 };
 
 export type SubmitRequest = { problem_id: string; code: string; language: string };
@@ -177,7 +180,6 @@ export const statsAPI = {
 // ---- leaderboard ----
 
 export type ApiLeaderboardEntry = {
-  user_id: string;
   display_name: string | null;
   solved_count: number;
   avg_mastery: number;

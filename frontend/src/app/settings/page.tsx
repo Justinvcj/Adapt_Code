@@ -66,6 +66,29 @@ export default function SettingsPage() {
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [busyExport, setBusyExport] = useState(false);
   const [busyDelete, setBusyDelete] = useState(false);
+  const [leaderboardOptIn, setLeaderboardOptIn] = useState(false);
+  const [busyLeaderboard, setBusyLeaderboard] = useState(false);
+
+  useEffect(() => {
+    setLeaderboardOptIn(Boolean(user?.leaderboard_opt_in));
+  }, [user?.leaderboard_opt_in]);
+
+  const toggleLeaderboardOptIn = async (next: boolean) => {
+    if (!API_ENABLED) { toast.error('Backend is not configured.'); return; }
+    setBusyLeaderboard(true);
+    setLeaderboardOptIn(next); // optimistic
+    try {
+      await authAPI.updatePreferences(next);
+      toast.success(next ? 'You are now visible on the leaderboard' : 'You are now hidden from the leaderboard');
+    } catch (err) {
+      setLeaderboardOptIn(!next); // revert
+      if (err instanceof ApiError) toast.error(typeof err.detail === 'string' ? err.detail : 'Could not update.');
+      else if (err instanceof ApiOffline) toast.error('Cannot reach the backend.');
+      else toast.error('Network error.');
+    } finally {
+      setBusyLeaderboard(false);
+    }
+  };
 
   useEffect(() => {
     if (!API_ENABLED) { setLinkedLoaded(true); return; }
@@ -383,7 +406,15 @@ export default function SettingsPage() {
                 <h3>Privacy</h3>
                 <p className="set-sub">Who can see what you do on AdaptCode.</p>
                 <div className="pref-group">
-                  <label className="pref-toggle"><input type="checkbox" defaultChecked /> <span><b>Public profile</b><small>Your handle and solved count appear on the leaderboard.</small></span></label>
+                  <label className="pref-toggle">
+                    <input
+                      type="checkbox"
+                      checked={leaderboardOptIn}
+                      disabled={busyLeaderboard}
+                      onChange={(e) => toggleLeaderboardOptIn(e.target.checked)}
+                    />
+                    {' '}<span><b>Public profile</b><small>Your display name and solved count appear on the leaderboard. Off by default.</small></span>
+                  </label>
                   <label className="pref-toggle"><input type="checkbox" /> <span><b>Public submissions</b><small>Others can see your code on accepted problems.</small></span></label>
                   <label className="pref-toggle"><input type="checkbox" defaultChecked /> <span><b>Help improve AdaptCode</b><small>Share anonymised attempt patterns to tune the engine.</small></span></label>
                 </div>

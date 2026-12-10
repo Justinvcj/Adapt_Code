@@ -12,6 +12,7 @@ set -eu
 
 : "${TS_AUTHKEY:?TS_AUTHKEY env var is required to join the tailnet}"
 : "${TS_HOSTNAME:=adaptcode-backend}"
+: "${TRUSTED_PROXY_CIDRS:=127.0.0.1/32}"
 
 mkdir -p "$TS_STATE_DIR" /var/run/tailscale
 
@@ -50,5 +51,20 @@ export HTTPS_PROXY="http://localhost:1055"
 export HTTP_PROXY="http://localhost:1055"
 export NO_PROXY="localhost,127.0.0.1,$(hostname),.supabase.co,.googleapis.com,.google.com,.sentry.io,.ingest.sentry.io,.ingest.us.sentry.io,.cloudflare.com"
 
-echo "[boot] starting uvicorn on :$PORT"
-exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers --forwarded-allow-ips="*"
+# --forwarded-allow-ips="*" (the old value here) told uvicorn's
+# ProxyHeadersMiddleware to trust X-Forwarded-For from EVERY peer, not just
+# ones in TRUSTED_PROXY_CIDRS. With always_trust=True, uvicorn's own
+# _TrustedHosts.get_trusted_client_address() takes x_forwarded_for_hosts[0]
+# — the LEFT-most entry, which is exactly the one a client sets directly and
+# fully controls — and overwrites scope["client"] with it unconditionally
+# (see uvicorn/middleware/proxy_headers.py). That overwrite happens BEFORE
+# app code ever runs, so core/rate_limit.py's get_real_ip() was validating a
+# peer address the client had already forged; TRUSTED_PROXY_CIDRS (set via
+# cloudbuild.yaml) was defined but never actually consulted by uvicorn.
+# Passing the real CIDR list here instead makes uvicorn only trust X-Forwarded-For
+# when the direct TCP peer is genuinely one of Google's documented frontend
+# ranges, and then correctly walks the header from the right, skipping
+# trusted hops, to find the first untrusted (i.e. real client) address.
+echo "[boot] starting uvicorn on :$PORT (trusted proxies: $TRUSTED_PROXY_CIDRS)"
+exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --proxy-headers \
+  --forwarded-allow-ips="$(echo "$TRUSTED_PROXY_CIDRS" | tr ';' ',')"
