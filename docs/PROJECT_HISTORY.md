@@ -2528,6 +2528,47 @@ is submitted.
   run — the Java harness is proven correct for the shapes tested, not for
   all ~473 catalog rows' Java starters.
 
+### Dec 10 (browser pass) — two real bugs only a browser could find, after a usage-limit pause and resume
+
+Resumed the roadmap-sweep session after a usage-limit reset. Every check
+since the merge had been curl/API/SQL-level; this pass actually drove the
+deployed site in a real browser for the first time since it landed —
+register, sign in, open a problem, click Run, click Submit — and found two
+bugs no amount of HTTP-status checking could have surfaced:
+
+1. **Monaco's own stylesheet was CSP-blocked on every single page view.**
+   `frontend/next.config.mjs`'s CSP correctly adds `cdn.jsdelivr.net` to
+   `script-src`/`connect-src`/`worker-src` (Monaco's loader and web workers
+   come from there) but the person who wrote it didn't realize Monaco *also*
+   fetches a stylesheet, `editor.main.css`, from the same CDN — `style-src`
+   never had the CDN in it. The browser console showed the exact violation.
+   Impact was partially masked: Monaco injects some of its own styling via
+   inline `<style>` tags (covered by `'unsafe-inline'`), so the editor wasn't
+   a dead black box, just missing whatever lived in the external stylesheet —
+   easy to miss in a quick look, obvious the moment you check the console.
+   Fixed by adding `MONACO_CDN` to `style-src` too.
+2. **A CSRF-token mount-order race**, found by the exact same "look at the
+   console, not just the status code" habit: on a fresh/hard page load,
+   `problem/[id]/page.tsx`'s own mount effect fires `POST /api/start`
+   immediately, while `AuthProvider`'s mount effect is still awaiting
+   `GET /api/auth/me` — the call that's the *only* place the frontend learns
+   the CSRF token it needs to attach to that very POST. React doesn't
+   sequence sibling effects on each other's pending async work, so `/api/start`
+   can genuinely race ahead and get a 403 "CSRF token missing or invalid."
+   The error was already caught and swallowed (`catch { /* 401 anon, or
+   offline — fine */ }`), so no user ever saw anything — but the server-side
+   `start_time` this call is supposed to seed (used to clamp
+   `time_on_task_seconds` in `/api/submit` against a spoofed client value)
+   silently never gets written for that attempt. Fixed by gating the effect
+   on `authStatus !== 'loading'` from `useAuth()`.
+
+Re-verified live in a **brand-new browser tab** (to rule out stale
+console-history from earlier test navigations) after the fix deployed:
+zero console errors, zero CSP violations, Monaco renders fully styled on
+first paint. Both fixes are small (`next.config.mjs`, `problem/[id]/page.tsx`),
+`tsc --noEmit` clean, deployed via the normal Vercel auto-deploy on push to
+`main`.
+
 ---
 
 ## Part 4 — The algorithms, down to the code
@@ -3105,6 +3146,20 @@ directly.
     same goes for colours, sizes and anything else with a quiet fallback — and
     it is the visual cousin of lesson 5: a fallback that looks fine hides the
     failure.
+13. **curl/API-level verification is not UI verification.** The Dec 10 roadmap
+    sweep's four parallel sessions, the merge, and all the post-merge live
+    checks were thorough at the HTTP/DB layer — but nobody had actually opened
+    the deployed site in a browser since the merge landed. Doing that found
+    two real bugs curl could never surface: a CSP `style-src` missing
+    `cdn.jsdelivr.net` (Monaco's own stylesheet silently blocked on every page
+    view — present since whoever wrote `next.config.mjs`'s CSP correctly
+    added the CDN to `script-src`/`connect-src`/`worker-src` but missed that
+    Monaco also loads CSS from there) and a mount-order race between
+    `AuthProvider`'s `/api/auth/me` call (which sets the CSRF token) and
+    `problem/[id]/page.tsx`'s own `/api/start` call on a fresh page load. Both
+    are the kind of thing that only shows up as a browser console error, never
+    as a non-2xx curl response. When "verify it works" is the bar, that has to
+    include actually looking at the rendered page, not just its API contract.
 
 ---
 
@@ -3120,7 +3175,12 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `b2c680b` (2026-12-10, fixed `update_mastery()`
+**Last narrated commit:** `5ba79e0` (2026-12-10, a CSP `style-src` gap that
+silently blocked Monaco's own stylesheet, and a CSRF-token mount-order race
+on `/api/start` — both found by finally opening the deployed site in a real
+browser after the merge, not by any curl/API/SQL check; see "Dec 10 (browser
+pass)" above). Deployed via the normal Vercel auto-deploy. The prior narrated
+commit, `b2c680b` (2026-12-10, fixed `update_mastery()`
 treating "no evidence" (`w=0.0`) as "wrong answer" — see "Dec 10 (roadmap
 sweep)" above for the full writeup of the four-track merge, migrations,
 redeploy, and this bug's live discovery/fix/re-verification). Deployed to
