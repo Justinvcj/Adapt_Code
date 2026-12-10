@@ -553,22 +553,42 @@ def test_api_submit_allowed_returns_header_count_plus_one(client: TestClient, ov
         "total": 1,
         "runtime_ms": 15,
     }
+    # A self-referencing chain so .eq(...) can be called any number of times
+    # (the real code sometimes chains two .eq() calls, e.g. student_id +
+    # problem_id) and still resolve to the same .execute().data.
+    sb_select_chain = MagicMock()
+    sb_select_chain.eq.return_value = sb_select_chain
+    sb_select_chain.limit.return_value = sb_select_chain
+    sb_select_chain.execute.return_value.data = []
+
     mock_sb = MagicMock()
-    mock_sb.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
+    mock_sb.table.return_value.select.return_value = sb_select_chain
     mock_sb.table.return_value.upsert.return_value.execute.return_value.data = []
     mock_sb.table.return_value.insert.return_value.execute.return_value.data = [{"session_id": "s1", "event_id": "event-123"}]
 
+    admin_select_chain = MagicMock()
+    admin_select_chain.eq.return_value = admin_select_chain
+    admin_select_chain.execute.return_value.data = []
+
     mock_admin = MagicMock()
-    mock_admin.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
+    mock_admin.table.return_value.select.return_value = admin_select_chain
     mock_admin.table.return_value.upsert.return_value.execute.return_value.data = []
+
+    def _admin_rpc_side_effect(name, params=None):
+        rpc_result = MagicMock()
+        if name == "record_submission":
+            rpc_result.execute.return_value.data = [{"event_id": "event-123", "session_id": "s1"}]
+        else:  # claim_bandit_decision -- no pending decision for this test
+            rpc_result.execute.return_value.data = []
+        return rpc_result
+    mock_admin.rpc.side_effect = _admin_rpc_side_effect
 
     with patch("app.routers.problems.check_submit_quota", return_value=mock_quota), \
          patch("app.routers.problems.get_problem", new=AsyncMock(return_value=mock_problem)), \
          patch("app.routers.problems.get_mastery_vector", new=AsyncMock(return_value={"arrays": 0.5})), \
          patch("app.routers.problems.get_recent_events", new=AsyncMock(return_value=[])), \
          patch("app.routers.problems.run_test_cases", new=AsyncMock(return_value=mock_piston_res)), \
-         patch("app.routers.problems.save_mastery", new=AsyncMock()), \
-         patch("app.routers.problems.select_next_problem", new=AsyncMock(return_value={"problem_id": "next", "title": "Next", "concept": "arrays", "difficulty": "easy"})), \
+         patch("app.routers.problems.select_next_problem", new=AsyncMock(return_value={"id": "next", "title": "Next", "concept": "arrays", "difficulty": "easy"})), \
          patch("app.routers.problems.get_supabase_user", return_value=mock_sb), \
          patch("app.routers.problems.new_supabase_admin", return_value=mock_admin), \
          patch("app.routers.problems.generate_explanation", new=AsyncMock()), \

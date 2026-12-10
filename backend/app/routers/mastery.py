@@ -1,9 +1,9 @@
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
-from app.core.database import get_supabase_admin, get_supabase_user
+from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin
 from app.core.dependencies import get_current_user, CurrentUser
 from app.services.bkt import get_bkt_params
-from app.services.prerequisites import can_access_concept, PREREQUISITE_GRAPH
+from app.services.prerequisites import can_access_concept, PREREQUISITE_GRAPH, MASTERY_THRESHOLD
 
 router = APIRouter(prefix="/api", tags=["mastery"])
 
@@ -57,23 +57,39 @@ class OnboardingRequest(BaseModel):
 async def complete_onboarding(req: OnboardingRequest, user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
     user_id = user.user_id
     try:
-        from app.services.prerequisites import MASTERY_THRESHOLD
-        supabase = get_supabase_user(user.jwt)
-        
-        records = []
-        for c in req.mastered_concepts:
-            records.append({
+        # F-03/F-04: this endpoint used to write mastery_probability=0.85
+        # for ANY concept-tag string the client sent, with zero validation —
+        # a signed-in student could set mastery_probability for a concept
+        # that isn't one of the 12 real ones (junk row, no real effect) or,
+        # worse, rely on the client-trusted write path at all. Validate
+        # against the real concept tags and route the write through the
+        # service_role client now that authenticated has no INSERT/UPDATE on
+        # mastery_scores (2026_12_10_lock_down_student_writes.sql).
+        valid_concepts = set(PREREQUISITE_GRAPH.keys())
+        requested = set(req.mastered_concepts)
+        unknown = requested - valid_concepts
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"Unknown concept tag(s): {sorted(unknown)}")
+
+        admin = new_supabase_admin()
+        records = [
+            {
                 "student_id": user_id,
                 "concept_tag": c,
-                "mastery_probability": MASTERY_THRESHOLD
-            })
-            
+                # Cap at MASTERY_THRESHOLD — onboarding self-report should
+                # unlock downstream concepts, never exceed the value the
+                # real BKT update path would ever consider "mastered".
+                "mastery_probability": MASTERY_THRESHOLD,
+            }
+            for c in requested
+        ]
+
         if records:
-            # Need to specify on_conflict but supabase-py rest client handles it via upsert automatically 
-            # if we just pass the records (assuming unique constraint on student_id, concept_tag)
-            supabase.table("mastery_scores").upsert(records).execute()
-            
+            admin.table("mastery_scores").upsert(records, on_conflict="student_id,concept_tag").execute()
+
         return {"status": "success", "message": "Onboarding completed successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         from app.core.logging import logger
         logger.error("operation failed", exc_info=True)

@@ -127,6 +127,16 @@ export const problemsAPI = {
   get:      (id: string) => api.get<{ status: string; problem: ApiProblem }>(`/api/problems/${id}`),
 };
 
+// ---- hints ----
+// Backend record that a hint was actually revealed for the current attempt
+// (see backend/app/routers/problems.py's /api/hints/reveal) — used so
+// /api/submit can derive hint_used server-side instead of trusting a
+// client-supplied flag.
+export const hintsAPI = {
+  reveal: (problem_id: string, tier: string) =>
+    api.post<{ status: string }>('/api/hints/reveal', { problem_id, tier }),
+};
+
 export type ApiProblemSummary = {
   id: string;
   title: string;

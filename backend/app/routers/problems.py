@@ -13,6 +13,7 @@ from app.services.linucb import LinUCBAgent, get_unlocked_concepts, get_weakest_
 from app.services.gemini import generate_explanation
 from app.services.piston import run_test_cases
 from app.services.submit_quota import check_submit_quota
+from app.services.bandit_state import claim_bandit_decision, log_bandit_decision, update_agent_state_atomic
 from app.core.rate_limit import limiter
 
 router = APIRouter(prefix="/api", tags=["core"])
@@ -30,14 +31,59 @@ class StartRequest(BaseModel):
 async def start_problem(req: StartRequest, user: CurrentUser = Depends(get_current_user)):
     user_id = user.user_id
     import time
-    supabase = get_supabase_user(user.jwt)
-    supabase.table("active_problem_state").upsert({
+    # F-03/F-04: active_problem_state write — authenticated no longer has
+    # INSERT/UPDATE on this table (2026_12_10_lock_down_student_writes.sql),
+    # so this has to go through the service_role client. Reset the
+    # server-derived attempt/compile counters (F-01) for a fresh attempt.
+    admin = new_supabase_admin()
+    admin.table("active_problem_state").upsert({
         "student_id": user_id,
         "problem_id": _resolve_problem_id(req.problem_id),
         "start_time": time.time(),
-        "hint_used": False
-    }).execute()
+        "hint_used": False,
+        "attempt_count": 0,
+        "compile_error_count": 0,
+    }, on_conflict="student_id,problem_id").execute()
     return {"status": "success"}
+
+class HintRevealRequest(BaseModel):
+    problem_id: str
+    tier: str
+
+@router.post("/hints/reveal")
+@limiter.limit("60/minute")
+async def reveal_hint(request: Request, req: HintRevealRequest, user: CurrentUser = Depends(get_current_user)):
+    """Server-side record that a hint was actually revealed for this attempt.
+
+    F-01: HintsPanel.tsx used to be purely client-side state — nothing told
+    the backend a hint was used, so hint_used always arrived at /api/submit
+    as its pydantic default (False), silently zeroing out LAMBDA_H in
+    compute_effective_weight() and the hint-rate LinUCB feature. This is the
+    minimal backend record of "a hint was revealed for this attempt";
+    /api/submit reads it back from active_problem_state instead of trusting
+    a client-supplied hint_used flag.
+    """
+    user_id = user.user_id
+    pid = _resolve_problem_id(req.problem_id)
+    admin = new_supabase_admin()
+    updated = (
+        admin.table("active_problem_state")
+        .update({"hint_used": True})
+        .eq("student_id", user_id)
+        .eq("problem_id", pid)
+        .execute()
+    )
+    if not updated.data:
+        # Student revealed a hint without ever calling /api/start for this
+        # problem (shouldn't normally happen, but don't lose the signal).
+        import time as _t
+        admin.table("active_problem_state").upsert({
+            "student_id": user_id,
+            "problem_id": pid,
+            "start_time": _t.time(),
+            "hint_used": True,
+        }, on_conflict="student_id,problem_id").execute()
+    return {"status": "recorded"}
 
 class SubmitRequest(BaseModel):
     problem_id: str
@@ -149,14 +195,6 @@ async def get_recent_events(jwt: str, user_id: str, limit: int = 5):
     res = supabase.table("session_events").select("*").eq("student_id", user_id).order("timestamp", desc=True).limit(limit).execute()
     return res.data or []
 
-async def save_mastery(jwt: str, user_id: str, concept: str, mastery: float):
-    supabase = get_supabase_user(jwt)
-    supabase.table("mastery_scores").upsert({
-        "student_id": user_id,
-        "concept_tag": concept,
-        "mastery_probability": mastery
-    }, on_conflict="student_id,concept_tag").execute()
-
 async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str):
     supabase = get_supabase_user(jwt)
     # Find all problems matching concept and difficulty
@@ -258,36 +296,82 @@ async def submit_code(
     problem_uuid = _resolve_problem_id(req.problem_id)
     req.problem_id = problem_uuid
     supabase = get_supabase_user(user_jwt)
+    # F-03/F-04: every write below this point goes through the service_role
+    # client, never the user-JWT one — authenticated no longer has
+    # INSERT/UPDATE on active_problem_state/mastery_scores/session_events/
+    # agent_state/bandit_decisions (2026_12_10_lock_down_student_writes.sql).
+    # new_supabase_admin() (not the shared get_supabase_admin() singleton) so
+    # this doesn't drift off service_role if something earlier in the
+    # process signed a user in on the shared client.
+    admin = new_supabase_admin()
     problem = await get_problem(user_jwt, problem_uuid)
     user_mastery = await get_mastery_vector(user_jwt, user_id)
     recent_events = await get_recent_events(user_jwt, user_id, limit=5)
-    
+
+    # F-01/F-02: derive attempt_count / compile_error_count / hint_used
+    # server-side from active_problem_state instead of trusting
+    # req.hint_used / req.attempt_count / req.compile_error_count. The
+    # frontend's SubmitRequest never actually sends these (they always sit
+    # at their pydantic defaults), and even if it did, a client-supplied
+    # value is trivially gameable (always send attempt_count=1).
+    import time
+    aps_res = (
+        admin.table("active_problem_state")
+        .select("start_time, hint_used, attempt_count, compile_error_count")
+        .eq("student_id", user_id).eq("problem_id", req.problem_id)
+        .execute()
+    )
+    aps_row = aps_res.data[0] if aps_res.data else None
+
+    server_time = int(req.time_on_task_seconds)
+    if aps_row:
+        server_time = int(time.time() - float(aps_row["start_time"]))
+        if server_time < 0: server_time = 1
+        if server_time > 3600: server_time = 3600
+
+    attempt_count_server = (aps_row.get("attempt_count", 0) if aps_row else 0) + 1
+    compile_error_count_prior = aps_row.get("compile_error_count", 0) if aps_row else 0
+    hint_used_server = bool(aps_row.get("hint_used")) if aps_row else False
+
     # 1. Execute via Piston (harness wraps function-style code for function-based problems)
     test_cases = problem.get("test_cases", [])
     starter = problem.get("starter_code") or {}
     function_meta = starter.get("_meta") if isinstance(starter, dict) else None
     execution = await run_test_cases(req.code, req.language, test_cases, function_meta=function_meta)
-    
+
+    compile_error_count_server = compile_error_count_prior + (1 if execution["verdict"] == "compile_error" else 0)
+
     # 2. Compute effective correctness
     result_binary = 1 if execution["verdict"] == "accepted" else 0
+    difficulty_level = problem.get("difficulty_level", "medium")
 
-    import time
-    res = supabase.table("active_problem_state").select("start_time").eq("student_id", user_id).eq("problem_id", req.problem_id).execute()
-    server_time = int(req.time_on_task_seconds)
-    if res.data:
-        server_time = int(time.time() - float(res.data[0]["start_time"]))
-        # clamp
-        if server_time < 0: server_time = 1
-        if server_time > 3600: server_time = 3600
+    # F-05: an already-Accepted problem gives no further BKT evidence.
+    # Without this, resubmitting the same (or trivially modified) accepted
+    # code is free extra "correct" evidence toward mastery, and reaching the
+    # mastery threshold in two lucky submissions is exactly the gameability
+    # this closes; the submission itself still grades normally (real test
+    # results, real "Accepted" verdict) — only its weight toward mastery is
+    # zeroed.
+    already_solved = False
+    if execution["verdict"] == "accepted":
+        prior_accepted = (
+            supabase.table("session_events").select("event_id")
+            .eq("student_id", user_id).eq("problem_id", req.problem_id)
+            .eq("final_verdict", "Accepted").limit(1).execute()
+        )
+        already_solved = bool(prior_accepted.data)
 
     w = compute_effective_weight(
         result=result_binary,
-        hint_used=req.hint_used,
-        attempt_count=req.attempt_count,
-        compile_errors=req.compile_error_count,
-        time_seconds=server_time
+        hint_used=hint_used_server,
+        attempt_count=attempt_count_server,
+        compile_errors=compile_error_count_server,
+        time_seconds=server_time,
+        difficulty=difficulty_level,
     )
-    
+    if already_solved:
+        w = 0.0
+
     # 3. Update BKT mastery
     concept = problem["concept_tag"]
     bkt_params = get_bkt_params(concept)
@@ -295,9 +379,27 @@ async def submit_code(
     old_mastery = user_mastery.get(concept, concept_L0)
     new_mastery = update_mastery(old_mastery, w, concept)
     user_mastery[concept] = new_mastery
-    await save_mastery(user.jwt, user_id, concept, new_mastery)
-    
-    # 4. Save Session Event
+
+    # 4. Persist the server-derived attempt counters, delete the in-progress
+    # row once the problem is solved/abandoned so a future re-attempt starts
+    # fresh evidence-wise.
+    if execution["verdict"] == "accepted":
+        admin.table("active_problem_state").delete().eq("student_id", user_id).eq("problem_id", req.problem_id).execute()
+    else:
+        admin.table("active_problem_state").upsert({
+            "student_id": user_id,
+            "problem_id": req.problem_id,
+            "start_time": aps_row["start_time"] if aps_row else time.time(),
+            "hint_used": hint_used_server,
+            "attempt_count": attempt_count_server,
+            "compile_error_count": compile_error_count_server,
+        }, on_conflict="student_id,problem_id").execute()
+
+    # 5. Atomically record mastery + session + session_events (F-11): one
+    # Postgres function call instead of four separate round trips, so a
+    # crash between any two of them can't leave the student's progress
+    # inconsistent (see 2026_12_10_record_submission_rpc.sql for why the
+    # LinUCB write below stays separate).
     VERDICT_MAP = {
         "accepted": "Accepted",
         "wrong_answer": "Wrong Answer",
@@ -308,87 +410,77 @@ async def submit_code(
     }
     mapped_verdict = VERDICT_MAP.get(execution["verdict"], "Abandoned")
 
-    sessions_res = supabase.table("sessions").select("session_id").eq("student_id", user_id).order("started_at", desc=True).limit(1).execute()
-    session_id = sessions_res.data[0]["session_id"] if sessions_res.data else None
-    if not session_id:
-        count_res = supabase.table("sessions").select("session_number").eq("student_id", user_id).order("session_number", desc=True).limit(1).execute()
-        next_num = (count_res.data[0]["session_number"] + 1) if count_res.data else 1
-        new_session = supabase.table("sessions").insert({"student_id": user_id, "session_number": next_num}).execute()
-        if new_session.data:
-            session_id = new_session.data[0]["session_id"]
-
-    event_res = supabase.table("session_events").insert({
-        "session_id": session_id,
-        "student_id": user_id,
-        "problem_id": req.problem_id,
-        "concept_tag": concept,
-        "difficulty_level": problem.get("difficulty_level", "medium"),
-        "compile_errors": req.compile_error_count,
-        "time_on_task_seconds": server_time,
-        "hint_used": req.hint_used,
-        "attempt_count": req.attempt_count,
-        "abandoned": False,
-        "final_verdict": mapped_verdict,
-        "reward_signal": w
+    rpc_res = admin.rpc("record_submission", {
+        "p_student_id": user_id,
+        "p_concept_tag": concept,
+        "p_mastery_probability": new_mastery,
+        "p_problem_id": req.problem_id,
+        "p_difficulty_level": difficulty_level,
+        "p_compile_errors": compile_error_count_server,
+        "p_time_on_task_seconds": server_time,
+        "p_hint_used": hint_used_server,
+        "p_attempt_count": attempt_count_server,
+        "p_final_verdict": mapped_verdict,
+        "p_reward_signal": w,
+        "p_abandoned": False,
     }).execute()
-    event_id = event_res.data[0]["event_id"] if event_res.data else None
-    
-    # 5. LinUCB
-    agent = LinUCBAgent(d=16, alpha=1.0)
+    rpc_row = rpc_res.data[0] if rpc_res.data else {}
+    event_id = rpc_row.get("event_id")
 
-    # The LinUCB matrices are intentionally GLOBAL across students (keyed by
-    # a sentinel zero UUID). Student-scoped RLS on agent_state denies writes
-    # via the user's JWT. The *shared* admin client is also unsafe here —
-    # supabase-py persists auth sessions, and after the login flow earlier
-    # in this request lifecycle the shared client will have drifted to the
-    # `authenticated` role, which RLS still denies. new_supabase_admin()
-    # returns a fresh client with persist_session=False so the service_role
-    # key actually runs as service_role.
-    admin = new_supabase_admin()
-    res = admin.table("agent_state").select("*").eq("student_id", "00000000-0000-0000-0000-000000000000").execute()
-    db_row = res.data[0] if res.data else {}
-    agent.load_state(db_row)
-
-    x = agent.build_context(user_mastery, recent_events)
-    allowed = agent.get_allowed_actions(user_mastery, concept)
-    
-
-    action_idx = agent.select_action(x, allowed)
-    
-    # FR-5: Diagnostic Escalation Thresholds
-    if req.attempt_count >= 3 or req.compile_error_count >= 5 or server_time > 1200:
-        if 3 in allowed:
-            action_idx = 3
-
-    
+    # 6. LinUCB — per-student state (F-07), reward attributed to the decision
+    # that actually routed the student to THIS problem (F-06/F-08), not to
+    # whatever action is about to be picked for the next one.
+    curr_diff = difficulty_level
     consecutive_same_diff = 0
-    curr_diff = problem.get("difficulty_level", "medium")
     for event in recent_events:
         if event.get("difficulty_level") == curr_diff:
             consecutive_same_diff += 1
         else:
             break
-            
-    reward = agent.compute_reward(
-        verdict=execution["verdict"],
-        hint_used=req.hint_used,
-        w=w,
-        prev_difficulty=recent_events[0].get("difficulty_level", "medium") if recent_events else "medium",
-        curr_difficulty=curr_diff,
-        consecutive_same_diff=consecutive_same_diff
-    )
-    agent.update(action_idx, x, reward)
-    
-    # Save back to DB — same reason, admin client bypasses student-scoped RLS
-    # for the shared global sentinel row.
-    a_matrices_json = {str(k): v.tolist() for k, v in agent.A.items()}
-    b_vectors_json = {str(k): v.tolist() for k, v in agent.b.items()}
-    admin.table("agent_state").upsert({
-        "student_id": "00000000-0000-0000-0000-000000000000",
-        "a_matrices": a_matrices_json,
-        "b_vectors": b_vectors_json
-    }).execute()
-    
+
+    claimed = claim_bandit_decision(admin, user_id, req.problem_id)
+    if claimed:
+        prior_action_idx = int(claimed["action_idx"])
+        prior_context = np.array(claimed["context"], dtype=float)
+        reward_calc_agent = LinUCBAgent(d=16, alpha=1.0)  # compute_reward is pure; no state needed
+        reward = reward_calc_agent.compute_reward(
+            verdict=execution["verdict"],
+            hint_used=hint_used_server,
+            w=w,
+            prev_difficulty=recent_events[0].get("difficulty_level", "medium") if recent_events else "medium",
+            curr_difficulty=curr_diff,
+            consecutive_same_diff=consecutive_same_diff,
+        )
+
+        def _mutate(db_row):
+            a = LinUCBAgent(d=16, alpha=1.0)
+            a.load_state(db_row or {})
+            a.update(prior_action_idx, prior_context, reward)
+            return (
+                {str(k): v.tolist() for k, v in a.A.items()},
+                {str(k): v.tolist() for k, v in a.b.items()},
+            )
+
+        update_agent_state_atomic(admin, user_id, _mutate)
+    # else: no pending decision for this problem (direct navigation, or a
+    # concurrent duplicate submit already claimed it) — skip bandit
+    # training for this submission; grading/mastery above are unaffected.
+
+    # Pick (and log) the decision that will route the student to their next
+    # problem, using this student's current (possibly just-updated) state.
+    agent_res = admin.table("agent_state").select("*").eq("student_id", user_id).execute()
+    agent = LinUCBAgent(d=16, alpha=1.0)
+    agent.load_state(agent_res.data[0] if agent_res.data else {})
+
+    x = agent.build_context(user_mastery, recent_events)
+    allowed = agent.get_allowed_actions(user_mastery, concept)
+    action_idx = agent.select_action(x, allowed)
+
+    # FR-5: Diagnostic Escalation Thresholds — now on server-derived counters.
+    if attempt_count_server >= 3 or compile_error_count_server >= 5 or server_time > 1200:
+        if 3 in allowed:
+            action_idx = 3
+
     next_prob = await select_next_problem(
         jwt=user.jwt,
         action=agent.ACTIONS[action_idx],
@@ -397,8 +489,13 @@ async def submit_code(
         mastery_vector=user_mastery,
         user_id=user_id,
     )
-    
-    # 6. Explanation
+    if next_prob and next_prob.get("id"):
+        # Log the decision that produced next_prob so that when the student
+        # submits IT, the reward for that outcome gets attributed to
+        # action_idx/x exactly as they are right now — not recomputed later.
+        log_bandit_decision(admin, user_id, next_prob["id"], action_idx, x)
+
+    # 7. Explanation
     explanation_status = "not_needed"
     if execution["verdict"] != "accepted" and event_id:
         explanation_status = "pending"
@@ -428,7 +525,9 @@ async def submit_code(
 async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_current_user)):
     user_id = user.user_id
     req.problem_id = _resolve_problem_id(req.problem_id)
-    supabase = get_supabase_user(user.jwt)
+    # F-03/F-04: mastery_scores/session_events/active_problem_state writes —
+    # service_role only, same reasoning as submit_code above.
+    admin = new_supabase_admin()
     problem = await get_problem(user.jwt, req.problem_id)
     concept = problem["concept_tag"]
     user_mastery = await get_mastery_vector(user.jwt, user_id)
@@ -437,33 +536,25 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
     old_mastery = user_mastery.get(concept, concept_L0)
     new_mastery = update_mastery(old_mastery, 0.0, concept)
-    await save_mastery(user.jwt, user_id, concept, new_mastery)
     server_time = int(req.time_on_task_seconds)
-    
-    sessions_res = supabase.table("sessions").select("session_id").eq("student_id", user_id).order("started_at", desc=True).limit(1).execute()
-    session_id = sessions_res.data[0]["session_id"] if sessions_res.data else None
-    if not session_id:
-        count_res = supabase.table("sessions").select("session_number").eq("student_id", user_id).order("session_number", desc=True).limit(1).execute()
-        next_num = (count_res.data[0]["session_number"] + 1) if count_res.data else 1
-        new_session = supabase.table("sessions").insert({"student_id": user_id, "session_number": next_num}).execute()
-        if new_session.data:
-            session_id = new_session.data[0]["session_id"]
 
-    supabase.table("session_events").insert({
-        "session_id": session_id,
-        "student_id": user_id,
-        "problem_id": req.problem_id,
-        "concept_tag": concept,
-        "difficulty_level": problem.get("difficulty_level", "medium"),
-        "compile_errors": req.compile_error_count,
-        "time_on_task_seconds": server_time,
-        "hint_used": req.hint_used,
-        "attempt_count": req.attempt_count,
-        "abandoned": True,
-        "final_verdict": "Abandoned",
-        "reward_signal": 0.0
+    admin.rpc("record_submission", {
+        "p_student_id": user_id,
+        "p_concept_tag": concept,
+        "p_mastery_probability": new_mastery,
+        "p_problem_id": req.problem_id,
+        "p_difficulty_level": problem.get("difficulty_level", "medium"),
+        "p_compile_errors": req.compile_error_count,
+        "p_time_on_task_seconds": server_time,
+        "p_hint_used": req.hint_used,
+        "p_attempt_count": req.attempt_count,
+        "p_final_verdict": "Abandoned",
+        "p_reward_signal": 0.0,
+        "p_abandoned": True,
     }).execute()
-    
+
+    admin.table("active_problem_state").delete().eq("student_id", user_id).eq("problem_id", req.problem_id).execute()
+
     return {"status": "recorded"}
 
 @router.get("/explanation/{event_id}")
@@ -503,17 +594,19 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
     weakest = get_weakest_unlocked(mastery)
     
     agent = LinUCBAgent(d=16, alpha=1.0)
-    # Same shared-state rationale as submit_code — fresh service_role client.
+    # F-07: per-student state — fresh service_role client, same rationale as
+    # submit_code (new_supabase_admin(), not the shared singleton, so this
+    # can't drift off service_role on a login elsewhere in the process).
     admin = new_supabase_admin()
-    res = admin.table("agent_state").select("*").eq("student_id", "00000000-0000-0000-0000-000000000000").execute()
+    res = admin.table("agent_state").select("*").eq("student_id", user_id).execute()
     db_row = res.data[0] if res.data else {}
     agent.load_state(db_row)
 
     x = agent.build_context(mastery, recent_events)
     allowed = agent.get_allowed_actions(mastery, weakest)
-    
+
     action = agent.select_action(x, allowed)
-    
+
     next_problem = await select_next_problem(
         jwt=user.jwt,
         action=agent.ACTIONS[action],
@@ -522,6 +615,11 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
         mastery_vector=mastery,
         user_id=user_id,
     )
+    if next_problem and next_problem.get("id"):
+        # F-06/F-08: log this decision too, so a submission for the problem
+        # this returns still gets correct reward attribution even if the
+        # student reached it via GET /api/next-problem rather than /api/submit.
+        log_bandit_decision(admin, user_id, next_problem["id"], action, x)
     return next_problem
 
 def _strip_answer_fields(problem: dict) -> dict:
