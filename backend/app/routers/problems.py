@@ -537,6 +537,34 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     concept = problem["concept_tag"]
     user_mastery = await get_mastery_vector(user.jwt, user_id)
 
+    # F-01/F-02 (closed here 2026-12-10 — flagged as a known gap when the
+    # submit_code() path was fixed): derive these server-side from
+    # active_problem_state instead of trusting req.hint_used /
+    # req.attempt_count / req.compile_error_count, same reasoning and same
+    # source as submit_code() above. Can't raise mastery either way
+    # (reward_signal is always 0 for an abandon), but a trusted record of
+    # how a student actually struggled before giving up still matters for
+    # anything that later reads session_events (analytics, a future model
+    # fit) — it shouldn't be whatever number the client felt like sending.
+    import time
+    aps_res = (
+        admin.table("active_problem_state")
+        .select("start_time, hint_used, attempt_count, compile_error_count")
+        .eq("student_id", user_id).eq("problem_id", req.problem_id)
+        .execute()
+    )
+    aps_row = aps_res.data[0] if aps_res.data else None
+
+    server_time = int(req.time_on_task_seconds)
+    if aps_row:
+        server_time = int(time.time() - float(aps_row["start_time"]))
+        if server_time < 0: server_time = 1
+        if server_time > 3600: server_time = 3600
+
+    attempt_count_server = aps_row.get("attempt_count", 0) if aps_row else 0
+    compile_error_count_server = aps_row.get("compile_error_count", 0) if aps_row else 0
+    hint_used_server = bool(aps_row.get("hint_used")) if aps_row else False
+
     bkt_params = get_bkt_params(concept)
     concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
     old_mastery = user_mastery.get(concept, concept_L0)
@@ -544,7 +572,6 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     # no-op (see update_mastery()'s docstring); w=0.0 would wrongly lower
     # mastery as if this were a submitted wrong answer.
     new_mastery = update_mastery(old_mastery, None, concept)
-    server_time = int(req.time_on_task_seconds)
 
     admin.rpc("record_submission", {
         "p_student_id": user_id,
@@ -552,10 +579,10 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
         "p_mastery_probability": new_mastery,
         "p_problem_id": req.problem_id,
         "p_difficulty_level": problem.get("difficulty_level", "medium"),
-        "p_compile_errors": req.compile_error_count,
+        "p_compile_errors": compile_error_count_server,
         "p_time_on_task_seconds": server_time,
-        "p_hint_used": req.hint_used,
-        "p_attempt_count": req.attempt_count,
+        "p_hint_used": hint_used_server,
+        "p_attempt_count": attempt_count_server,
         "p_final_verdict": "Abandoned",
         "p_reward_signal": 0.0,
         "p_abandoned": True,
