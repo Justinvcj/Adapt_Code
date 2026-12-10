@@ -359,8 +359,29 @@ class Main {{
         if (type.equals("List<Integer>")) {{
             List<Object> l = (List<Object>) v;
             List<Integer> out = new ArrayList<>();
-            for (Object o : l) out.add(((Number) o).intValue());
+            for (Object o : l) out.add(o == null ? null : ((Number) o).intValue());
             return out;
+        }}
+        if (type.equals("List<Long>")) {{
+            List<Object> l = (List<Object>) v;
+            List<Long> out = new ArrayList<>();
+            for (Object o : l) out.add(o == null ? null : ((Number) o).longValue());
+            return out;
+        }}
+        if (type.equals("List<Double>")) {{
+            List<Object> l = (List<Object>) v;
+            List<Double> out = new ArrayList<>();
+            for (Object o : l) out.add(o == null ? null : ((Number) o).doubleValue());
+            return out;
+        }}
+        if (type.equals("List<Boolean>")) {{
+            List<Object> l = (List<Object>) v;
+            List<Boolean> out = new ArrayList<>();
+            for (Object o : l) out.add(o == null ? null : (Boolean) o);
+            return out;
+        }}
+        if (type.equals("List<Object>")) {{
+            return v;
         }}
         if (type.equals("List<String>")) {{
             List<Object> l = (List<Object>) v;
