@@ -2232,6 +2232,43 @@ this project ever expects synchronized bursts of real traffic (a class
 doing an assignment at the same time, for instance), not just steady organic
 load.
 
+### Dec 10 (later) — product decision: drop JavaScript and C++, offer Python and Java only
+
+Directly motivated by the Piston-capacity finding immediately above: a
+single AWS EC2 instance over Tailscale, not an autoscaled pool, visibly
+buckled under a burst of Python-only submissions during the QA pass. The
+project owner decided to reduce standing load on that instance by cutting
+the number of language runtimes students can submit in from four down to
+two (Python, Java), rather than scaling Piston itself.
+
+Changed in `frontend/src/app/(app)/problem/[id]/page.tsx`: `LANGS` (drives
+the language-tab picker) narrowed from
+`['java', 'python', 'javascript', 'cpp']` to `['python', 'java']`. Also
+fixed, in the same spot, a latent one-line bug found while editing this
+code: the `code` state's initial value loaded the **Java** starter
+(`starter('java')`) while the `lang` state defaulted to **Python** — so the
+editor could show Java source under a "Python 3" label on first paint.
+Now both default to Python consistently.
+
+Changed in `backend/app/routers/problems.py`'s `/api/submit` handler: added
+an explicit allowlist check (`req.language not in ("python", "java")` → 400
+Bad Request) before any Piston call. This matters beyond the UI change —
+without it, a user could still hand-craft a request with
+`language: "javascript"` or `"cpp"` and reach Piston directly, since
+`SubmitRequest.language` was a free-form string with no validation. The
+backend-side check is the part that actually reduces Piston load; the
+frontend change only removes the convenient path.
+
+Left unchanged: `starter_code.javascript`/`.cpp` still exist in every
+`public.problems` row (no data deleted — cheap to re-enable later), the
+`LANG_NAMES`/`MONACO_LANG` lookup maps in
+`frontend/src/components/adapt/data.ts` still include all four (needed to
+render *past* JS/C++ submissions in submission history), and
+`backend/app/services/piston.py`'s `LANGUAGE_CONFIG` still has entries for
+all four languages (harmless now that the router blocks them before they'd
+ever be used). Deployed: Cloud Run revision `adaptcode-backend-00048-xp7`;
+frontend redeploys automatically on push to `main` via Vercel.
+
 ### A note on the git history itself: a rebase/split happened
 
 At some point between two working sessions on this project, the branch holding the
@@ -2840,7 +2877,12 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `f4d2bc0` (2026-12-10, the full-catalog QA scripts —
+**Last narrated commit:** `93451eb` (2026-12-10, dropped JavaScript/C++ down
+to Python/Java-only submissions — a product decision to cut load on the
+single-instance Piston sandbox, directly motivated by the capacity scare in
+the "Dec 10" entry above; see "Dec 10 (later)" for the full writeup).
+Deployed to Cloud Run revision `adaptcode-backend-00048-xp7`. The prior
+commit, `f4d2bc0` (2026-12-10, the full-catalog QA scripts —
 the "Dec 10" entry above is a pure-verification pass: `qa_full_catalog.py` /
 `qa_resume_catalog.py` submitted every one of the 473 problems' own
 unmodified Python starter stub against the real production API. A scary
