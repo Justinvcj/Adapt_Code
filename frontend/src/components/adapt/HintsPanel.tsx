@@ -7,6 +7,7 @@ import {
   TIER_LABEL, TIER_PENALTY_LABEL,
   type HintTier, type HintCtx,
 } from '@/data/hints';
+import { hintsAPI } from '@/lib/api';
 
 type Props = {
   problemId: string;
@@ -47,6 +48,12 @@ export default function HintsPanel({ problemId, ctx, onRevealedChange }: Props) 
       forceEarly ? `${TIER_LABEL[tier]} unlocked early — mastery penalty applied.` : `${TIER_LABEL[tier]} unlocked.`,
       { icon: forceEarly ? '⚠️' : '💡' }
     );
+    // Tell the backend a hint was actually revealed so /api/submit can
+    // derive hint_used server-side (see HintRevealRequest in
+    // backend/app/routers/problems.py) instead of trusting a client flag.
+    // Fire-and-forget: offline/local dev (ApiOffline) or a transient
+    // network error here must never block the hint from showing.
+    hintsAPI.reveal(problemId, tier).catch(() => {});
   };
 
   return (
