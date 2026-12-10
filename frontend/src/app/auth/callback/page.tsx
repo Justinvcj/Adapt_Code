@@ -51,7 +51,10 @@ export default function AuthCallbackPage() {
             ? 'Google'
             : 'your provider';
       try {
-        await api.post('/api/auth/supabase-callback', { access_token: session.access_token });
+        await api.post('/api/auth/supabase-callback', {
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+        });
         // Clear the Supabase browser session — we only needed it for the
         // round-trip. The server cookie is the source of truth from here on.
         await sb.auth.signOut({ scope: 'local' });

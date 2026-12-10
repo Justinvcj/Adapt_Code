@@ -32,6 +32,37 @@ def _set_session_cookie(resp: JSONResponse, access_token: str) -> None:
         path="/",
     )
 
+REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days
+
+
+def _set_refresh_cookie(resp: JSONResponse, refresh_token: str) -> None:
+    """F-34: a separate, longer-lived httpOnly cookie carrying the Supabase
+    refresh_token, used only by POST /api/auth/refresh to mint a new
+    access_token once the 1-hour adaptcode_session cookie is close to (or
+    past) expiry. Never read by any other endpoint."""
+    is_prod = settings.ENV in {"production", "staging"}
+    resp.set_cookie(
+        key="adaptcode_refresh",
+        value=refresh_token,
+        max_age=REFRESH_COOKIE_MAX_AGE,
+        httponly=True,
+        secure=is_prod,
+        samesite="none" if is_prod else "lax",
+        path="/api/auth/refresh",
+    )
+
+
+def _clear_refresh_cookie(resp: JSONResponse) -> None:
+    is_prod = settings.ENV in {"production", "staging"}
+    resp.delete_cookie(
+        key="adaptcode_refresh",
+        path="/api/auth/refresh",
+        secure=is_prod,
+        httponly=True,
+        samesite="none" if is_prod else "lax",
+    )
+
+
 def _clear_session_cookie(resp: JSONResponse) -> None:
     """Clear the adaptcode_session cookie. Must pass the exact same
     secure/samesite attributes _set_session_cookie used — browsers silently
@@ -183,6 +214,8 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
         "is_pro": is_pro,
     })
     _set_session_cookie(json_resp, access_token)
+    if getattr(res.session, "refresh_token", None):
+        _set_refresh_cookie(json_resp, res.session.refresh_token)
     return json_resp
 
 
@@ -195,6 +228,7 @@ class SupabaseCallbackRequest(BaseModel):
     so the rest of the API — which only reads cookies — keeps working.
     """
     access_token: str
+    refresh_token: str | None = None
 
 
 @router.post("/supabase-callback")
@@ -262,7 +296,50 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
         "is_pro": is_pro,
     })
     _set_session_cookie(json_resp, req.access_token)
+    if req.refresh_token:
+        _set_refresh_cookie(json_resp, req.refresh_token)
     return json_resp
+
+
+@router.post("/refresh")
+@limiter.limit("30/minute")
+async def refresh_session(request: Request) -> Any:
+    """
+    F-34: the adaptcode_session cookie carries a Supabase access_token with
+    a 1-hour lifetime and there was previously no way to extend it — a
+    student mid-problem for over an hour got silently logged out (their next
+    authenticated call just 401s). The frontend polls this endpoint on a
+    timer well under an hour (see lib/auth-context.tsx) to mint a new
+    access_token from the longer-lived refresh_token before the old one
+    expires, so an active session doesn't drop mid-problem.
+
+    Deliberately does NOT depend on get_current_user — the whole point is
+    to work when the access_token is already expired, as long as the
+    refresh_token (scoped to this path only, see _set_refresh_cookie) is
+    still valid.
+    """
+    refresh_token = request.cookies.get("adaptcode_refresh")
+    if not refresh_token:
+        raise HTTPException(status_code=401, detail="No refresh token.")
+
+    try:
+        # Fresh, session-less client — same reasoning as register()/login().
+        res = new_supabase_admin().auth.refresh_session(refresh_token)
+        if not getattr(res, "session", None) or not getattr(res, "user", None):
+            raise ValueError("refresh_session returned no session")
+    except Exception:
+        logger.warning("refresh_session failed", exc_info=True)
+        resp = JSONResponse({"status": "error", "detail": "Session expired."}, status_code=401)
+        _clear_session_cookie(resp)
+        _clear_refresh_cookie(resp)
+        return resp
+
+    json_resp = JSONResponse({"status": "success"})
+    _set_session_cookie(json_resp, res.session.access_token)
+    if getattr(res.session, "refresh_token", None):
+        _set_refresh_cookie(json_resp, res.session.refresh_token)
+    return json_resp
+
 
 @router.post("/logout")
 async def logout(response: Response, user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
@@ -276,6 +353,7 @@ async def logout(response: Response, user: CurrentUser = Depends(get_current_use
         pass
     resp = JSONResponse({"status": "success"})
     _clear_session_cookie(resp)
+    _clear_refresh_cookie(resp)
     return resp
 
 @router.get("/me")
@@ -426,6 +504,7 @@ async def delete_account(response: Response, user: CurrentUser = Depends(get_cur
         pass
     resp = JSONResponse({"status": "success"})
     _clear_session_cookie(resp)
+    _clear_refresh_cookie(resp)
     return resp
 
 

@@ -34,6 +34,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  // F-34: the adaptcode_session cookie carries a 1-hour access_token with
+  // no way to extend itself. While the app is open and the user is signed
+  // in, silently mint a new one well before it expires so a student mid-
+  // problem for over an hour doesn't get logged out under them. A failed
+  // refresh (refresh_token also expired/revoked) is left alone here — the
+  // next real API call will 401 and the normal "signed out" flow handles it.
+  useEffect(() => {
+    if (status !== 'authed') return;
+    const REFRESH_INTERVAL_MS = 20 * 60 * 1000; // 1/3 of the 1h access_token lifetime
+    const id = setInterval(() => {
+      authAPI.refresh().catch(() => { /* best-effort; next real call will 401 if truly expired */ });
+    }, REFRESH_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [status]);
+
   const login = useCallback(async (email: string, password: string) => {
     await authAPI.login(email, password);
     await refresh();

@@ -91,6 +91,7 @@ export const authAPI = {
   register: (email: string, password: string, display_name?: string, turnstile_token?: string) =>
     api.post<unknown>('/api/auth/register', { email, password, display_name, turnstile_token }),
   logout:   () => api.post<unknown>('/api/auth/logout'),
+  refresh:  () => api.post<{ status: string }>('/api/auth/refresh'),
   identities:     () => api.get<{ status: string; providers: string[] }>('/api/auth/identities'),
   unlinkIdentity: (provider: string) =>
     api.post<{ status: string }>('/api/auth/unlink-identity', { provider }),
