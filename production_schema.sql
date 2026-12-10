@@ -1,3 +1,11 @@
+-- SUPERSEDED 2026-12-10: backend/schema.sql is now the consolidated,
+-- live-verified source of truth. Live introspection confirms this file was
+-- NEVER applied as written — the live `bkt_params` table uses different
+-- column names/types (l0/p_t/p_g/p_s numeric(4,3), not "L0"/"T"/"S"/"G"
+-- double precision) and `agent_state` uses a real per-student design, not
+-- the hardcoded all-zero-UUID "global dummy row" this file creates. Kept
+-- for historical reference only. See backend/migrations/README.md.
+
 -- Production Schema Bootstrapper for AdaptCode Supabase
 
 -- 1. Create BKT Params table

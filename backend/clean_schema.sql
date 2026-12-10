@@ -1,3 +1,9 @@
+-- SUPERSEDED 2026-12-10: backend/schema.sql is now the consolidated,
+-- live-verified source of truth. This file predates bkt_params,
+-- login_attempts, audit_log, system_failures and all RLS policies, and its
+-- DROP TABLE CASCADE statements would destroy the live 473-row problem
+-- bank. Never run this against production. See backend/migrations/README.md.
+
 -- AdaptCode Database Schema (Wipe and Recreate)
 
 -- DROP EXISTING TABLES TO ENSURE CLEAN SLATE

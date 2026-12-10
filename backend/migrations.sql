@@ -1,3 +1,9 @@
+-- SUPERSEDED 2026-12-10: backend/schema.sql is now the consolidated,
+-- live-verified source of truth. Live introspection confirms this file's
+-- `session_events.final_verdict` CHECK widening (to add 'Pending') was
+-- never applied to production; `active_problem_state` already exists via
+-- schema.sql. See backend/migrations/README.md for the full status.
+
 -- AdaptCode: Phase 5 Schema Migrations
 
 -- 1. Create a table to track active problem sessions (replaces in-memory dicts)
