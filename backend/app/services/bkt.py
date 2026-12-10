@@ -72,10 +72,25 @@ def compute_effective_weight(
     # solve is 1.0 * 1.30 before clamping).
     return float(max(0.0, min(w, 1.0)))
 
-def update_mastery(prior_mastery: float, w: float, concept_tag: str = "default") -> float:
+def update_mastery(prior_mastery: float, w: float | None, concept_tag: str = "default") -> float:
     """
     Update mastery probability using BKT with graded evidence.
+
+    w=None means "no evidence at all" (an already-solved resubmission, or an
+    abandoned attempt) and is a true no-op: mastery is returned unchanged.
+    This is NOT the same as w=0.0, which blends toward
+    p_incorrect_given_L/p_incorrect_given_not_L below — i.e. treats the
+    observation as a genuine wrong answer and correctly lowers mastery.
+    Found 2026-12-10: both submit_code()'s already-Accepted path and
+    abandon_problem() were passing 0.0 for "no evidence", which this
+    function silently processed as "the student got it wrong," actively
+    punishing mastery for resubmitting your own correct code or for
+    abandoning a problem. Verified live in production: a resubmission of
+    identical accepted code dropped mastery from 0.4955 to 0.2164.
     """
+    if w is None:
+        return float(prior_mastery)
+
     L = prior_mastery
     
     l0, p_t, p_g, p_s = get_bkt_params(concept_tag)

@@ -25,3 +25,15 @@ def test_update_mastery():
     # Test decrease
     new_mastery = update_mastery(0.5, 0.0, "dynamic_programming")
     assert new_mastery < 0.5
+
+def test_update_mastery_none_is_true_noop():
+    # w=None ("no evidence either way" — an already-solved resubmission, or
+    # an abandoned attempt) must leave mastery exactly unchanged. Found
+    # 2026-12-10: both call sites were passing w=0.0 for this case instead,
+    # which update_mastery() correctly treats as real wrong-answer evidence
+    # and lowers mastery — verified live in prod dropping 0.4955 -> 0.2164
+    # on a resubmission of identical already-accepted code.
+    for prior in (0.0, 0.3, 0.5, 0.85, 1.0):
+        assert update_mastery(prior, None, "hashing") == prior
+    # And None must behave differently from 0.0 (the bug this guards against):
+    assert update_mastery(0.5, None, "dynamic_programming") != update_mastery(0.5, 0.0, "dynamic_programming")

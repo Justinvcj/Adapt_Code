@@ -373,11 +373,16 @@ async def submit_code(
         w = 0.0
 
     # 3. Update BKT mastery
+    # already_solved means "no additional evidence either way" — pass None
+    # (true no-op), not w's 0.0 (which update_mastery() correctly treats as
+    # real evidence of an incorrect answer and would wrongly lower mastery;
+    # see update_mastery()'s docstring). `w` itself still reports 0.0 in the
+    # API response/effective_weight so clients can see no evidence was fed.
     concept = problem["concept_tag"]
     bkt_params = get_bkt_params(concept)
     concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
     old_mastery = user_mastery.get(concept, concept_L0)
-    new_mastery = update_mastery(old_mastery, w, concept)
+    new_mastery = update_mastery(old_mastery, None if already_solved else w, concept)
     user_mastery[concept] = new_mastery
 
     # 4. Persist the server-derived attempt counters, delete the in-progress
@@ -535,7 +540,10 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     bkt_params = get_bkt_params(concept)
     concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
     old_mastery = user_mastery.get(concept, concept_L0)
-    new_mastery = update_mastery(old_mastery, 0.0, concept)
+    # Abandoning is not evidence of an incorrect answer — None is a true
+    # no-op (see update_mastery()'s docstring); w=0.0 would wrongly lower
+    # mastery as if this were a submitted wrong answer.
+    new_mastery = update_mastery(old_mastery, None, concept)
     server_time = int(req.time_on_task_seconds)
 
     admin.rpc("record_submission", {
