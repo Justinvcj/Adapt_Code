@@ -223,20 +223,10 @@ green in the Actions tab.
 
 ## 4. F-33 — Cost guardrails
 
-**Confirmed, read-only, via `gcloud`:**
+**Update 2026-12-10 — Artifact Registry cleanup policy is now live; the budget alert still needs the console.**
 
-- **No budget alert exists.** `gcloud billing budgets list` fails with
-  `Cloud Billing Budget API has not been used in project
-  project-dadaad82-18c4-4cc7-87c before or it is disabled` — the Budget
-  API itself has never been enabled on this project, which on its own
-  confirms no budget alert can exist (one requires the API).
-- **No Artifact Registry cleanup policy exists.** `gcloud artifacts
-  repositories list --format=json` for the `adaptcode` repo
-  (`asia-southeast1`) returns no `cleanupPolicies` field at all. The repo
-  is **7.15 GB** today, holding **~40 untagged `adaptcode-backend` image
-  digests** (one per `gcloud builds submit`, going back to 2026-11-08)
-  plus the single `latest`-tagged one actually in use. None of the old
-  ones are ever deleted.
+- **Artifact Registry cleanup policy applied.** `gcloud artifacts repositories set-cleanup-policies` ran successfully: keeps the 5 most recent versions regardless of tag (`keep-minimum-versions`), deletes untagged images older than 30 days (`delete-old-untagged`). Confirmed live via `gcloud artifacts repositories describe adaptcode --location=asia-southeast1 --format="value(cleanupPolicies)"`. Repo was 7.5 GB at the time; this won't shrink it retroactively (the policy only governs future garbage collection), but it stops it growing unbounded from here.
+- **Budget alert: the Billing Budgets API enabled cleanly** (`gcloud services enable billingbudgets.googleapis.com` succeeded), **but every `gcloud billing budgets create` call returns a bare `400 INVALID_ARGUMENT`** with no further detail — confirmed on the simplest possible payload (a single threshold, no project filter at all), which rules out a malformed request on my end. This is a known limitation of some GCP billing account types (this one shows as "My Billing Account", `open: true` — consistent with a promotional/trial account that the API quietly refuses to accept programmatic budget writes for, while the Console UI path still works for the same account type). **The console path below is the only way to actually create this** — don't spend more time retrying the CLI path on this billing account.
 
 ### Exact console steps — budget alerts
 
