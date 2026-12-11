@@ -3338,7 +3338,7 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `a647d3d` (2026-12-11, a `String[][]`
+**Last narrated commit:** `2831113` (2026-12-11, a `String[][]`
 type-inference gap in the Java harness that silently mistyped
 multi-character-string params/returns as `int[][]` — found only by
 distinguishing a reproducible failure from ordinary Piston flakiness
