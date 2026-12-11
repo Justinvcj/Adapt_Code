@@ -2569,6 +2569,169 @@ first paint. Both fixes are small (`next.config.mjs`, `problem/[id]/page.tsx`),
 `tsc --noEmit` clean, deployed via the normal Vercel auto-deploy on push to
 `main`.
 
+### Dec 10/11 (Java catalog QA) — the Java follow-up from the Dec 10 entries above: two real catalog-wide bugs, plus a third found only by distinguishing flakiness from a reproducible failure
+
+The Dec 10 full-catalog QA pass confirmed Python; Java (still offered after
+dropping JS/C++) was flagged as a reasonable follow-up, not yet done. This
+session did it, with `backend/scripts/qa_full_catalog.py` (already fixed
+earlier the same day to attach the `X-CSRF-Token` header it had been
+missing) run with `QA_LANGUAGE=java` against production.
+
+**Bug 1 — every Java starter was still the pre-F15 stub.** F-15 (the Dec 10
+roadmap sweep, Part 3 above) rewrote `piston.py`'s Java harness from
+scratch: it now parses the student's own method signature for
+`function_name` out of their code (`_extract_java_param_types`), generates a
+type-directed reflection driver, and calls `new Solution().{function_name}(...)`.
+But nobody regenerated `starter_code.java` to match — every row's displayed
+Java starter was still the *original* pre-F15 scaffold: a `class Main` with
+a `static boolean solve(List<String> lines)` method and a hand-rolled stdin
+`main()`. `_extract_java_param_types` searches for a method named
+`function_name` (e.g. `isEven`) — there isn't one, since the only method is
+`solve` — so it returns `None`, and `wrap_code()`'s explicit design ("never
+guesses a harness that could silently produce a wrong verdict" — its own
+docstring) falls back to running the student's code *completely unwrapped*.
+That just executes the old `main()`, which reads stdin in its own bespoke
+format and always returns the same hardcoded stub value (`return false;`,
+`return new int[0];`, etc.) regardless of what the real test input was.
+First live pass result: 0 Accepted/Wrong-Answer out of 313 actually tested
+(the other 160 of 473 ran into the QA script's own session cookie expiring
+mid-run — a test-tooling limitation, not a product bug, worked around by
+splitting the pass across accounts and resume runs below).
+
+Fixed with a new script, `backend/scripts/fix_java_function_starters.py`,
+which regenerates `starter_code.java` for all 473 `_meta`-carrying rows into
+an actual `class Solution { public <returnType> {function_name}(<params>) {...} }`
+stub — the shape the new harness actually calls. The interesting design
+question was where to get each parameter's and the return value's *Java
+type* from, since the catalog has no structured type metadata beyond
+`_meta.parameters` (just names) — the answer: **infer it from the row's own
+`test_cases`**, which are already JSON-encoded, one value per stdin line, in
+parameter order. A JSON `true`/`false` becomes `boolean`, a bare integer
+`int` (widened to `long` if any sample exceeds the `int` range), a float
+`double`, a quoted string `String` (or `char` only if every sample is
+exactly one character), and a JSON array becomes the matching Java array
+type by recursing into its elements — including 2D grids. This works even
+for the catalog's tree/list-shaped problems ("Invert Binary Tree" etc.)
+*because* they're stored as flat JSON arrays rather than real
+serialized `TreeNode` objects (confirmed by inspecting the actual stored
+test data) — there's no "real" LeetCode type being approximated here, just
+a type that correctly holds the JSON shape that's actually there, which is
+all the harness needs. 465 of 473 rows resolved cleanly on the first dry
+run; the other 8 needed Bug 2 (below) fixed first, or a widened inferencer
+(nullable tree arrays got a boxed `List<Integer>` instead of `int[]` so a
+JSON `null` child doesn't NPE on cast — a one-line null-safety addition to
+`piston.py`'s existing `List<Integer>` conversion, extended to
+`List<Long>`/`List<Double>`/`List<Boolean>`/`List<Object>` for parity; a
+`NestedInteger`-shaped param like `Flatten Nested List Iterator`'s mixed
+`[[1,1],2,[1,1]]` got the generic `List<Object>` passthrough, since
+`convert()`'s unmatched-type fallback already returns the raw parsed value
+unchanged).
+
+**Bug 2 — 12 separate, pre-existing, *language-agnostic* test-data bugs**,
+found along the way by a catalog-wide scan for invalid-JSON lines inside
+`test_cases.input`/`expected_output` (any line that doesn't survive
+`json.loads`, plus a stricter bracket-balance pass to also catch truncation
+that happens to still parse as *some* valid-but-wrong JSON value):
+- `Add Binary`, `Multiply Strings`, `Letter Combinations of a Phone Number`
+  had hidden test cases storing a numeric-looking string argument (a binary
+  digit string, a multiplicand, a phone digit string) *unquoted* —
+  `json.loads("11")` parses as the integer `11`, not the string `"11"`,
+  silently changing the argument's type for exactly those hidden cases.
+  (The *visible* cases, written by hand, were correctly quoted; only the
+  generated hidden ones had this.)
+- `Combination Sum II`, `Longest Common Subpath`, `Number of Islands`,
+  `Permutations II`, `Text Justification`, `The K Weakest Rows in a Matrix`,
+  `Valid Sudoku` had `input`/`expected_output` fields **truncated
+  mid-structure** — e.g. `Number of Islands`' grid was just the single
+  character `"["`, and `The K Weakest Rows in a Matrix` kept row 1 of its
+  matrix and lost the rest. The pattern (cut off right after the first
+  embedded newline inside what must have once been a pretty-printed,
+  multi-line JSON literal) points at an old ingestion step that split a
+  value on `\n` without accounting for newlines *inside* the JSON itself.
+- **`Remove Duplicates from Sorted Array` and `Remove Element` stored
+  LeetCode's own descriptive display text — `"2, nums = [2,2,_,_]"` — as the
+  literal `expected_output`**, instead of the actual value this platform's
+  simple return-value grading model compares against (just the integer
+  `2`). Since `_normalize_for_compare` compares the student's real stdout
+  against that string byte-for-byte, **no correct submission in any
+  language could ever have passed these two problems' test cases — not
+  just the hidden ones, *all* of them — since the rows were created.** This
+  one is the most severe single finding of this pass: a plainly broken
+  problem sitting in the catalog, invisible to every prior QA pass because
+  nobody had tried actually solving either problem for real.
+
+Fixed with `backend/scripts/fix_corrupted_test_data.py`: each of the 12
+titles' `test_cases` is replaced wholesale with a small set of hand-chosen
+canonical inputs (LeetCode's own published examples, reconstructed in full
+for the truncated rows) and an `expected_output` computed by a *reference
+solution written directly in the script* — a textbook BFS flood-fill for
+`Number of Islands`, backtracking with duplicate-skipping for
+`Combination Sum II`/`Permutations II`, the standard greedy line-fill for
+`Text Justification`, binary-search-plus-rolling-hash for
+`Longest Common Subpath`, a Sudoku-rule checker for `Valid Sudoku`, and a
+plain `len(set(nums))`/filtered-count for the two in-place-array problems —
+rather than transcribed by hand, specifically so a memory slip on one of
+these eight classic algorithms couldn't silently swap one wrong answer for
+another. A `self_check()` asserting each reference solution's output
+against whatever fragment of the *original* (pre-corruption)
+`expected_output` survived in the data ran before any write.
+
+**Bug 3 — a `String[][]` gap in the type inferencer, found only by telling
+real flakiness apart from a reproducible failure.** After Bugs 1 and 2 were
+fixed and deployed, a fresh QA pass still showed a near-universal
+`runtime_error` rate — alarming on its face, but hand-testing a handful of
+the failing rows directly (`curl` → `/api/start` → `/api/submit`, bypassing
+the QA script entirely) graded every one of them correctly
+(`wrong_answer` for the unmodified stub, `accepted` for a real solution,
+exactly as expected). That inconsistency — *isolated single requests always
+pass; a rapid, sustained run of hundreds mostly fails* — is the same
+single-instance-Piston-under-load signature documented in the Dec 10 entry
+above for Python, just worse for Java, since `javac` compilation is far
+heavier per-request than Python's interpreter. A slower, retry-aware resume
+pass (modeled on the earlier `qa_resume_catalog.py`, itself also missing the
+CSRF header fix and patched the same way) cleared the overwhelming majority
+of the "failures" on a second or third attempt, confirming them as
+flakiness, not bugs — **except two rows, `Evaluate Division` and
+`Reconstruct Itinerary`, which failed every single attempt across two
+independent resume runs on two different QA accounts.** A result that is
+flaky some of the time but a *specific* result that is reproducible 100% of
+the time, surrounded by genuine flakiness, is exactly the signal that
+something there is a real bug rather than infrastructure noise.
+
+Root cause: `fix_java_function_starters.py`'s 2D-array branch handled
+`int[][]`/`long[][]`/`double[][]`/`boolean[][]`/`char[][]` but had no
+`String[][]` case — `Evaluate Division`'s `equations` parameter
+(`[["a","b"],["b","c"]]`, variable-name pairs) and `Reconstruct Itinerary`'s
+`tickets` (`[["MUC","LHR"],...]`, airport-code pairs) both have multi-
+character string elements, which fell through every `if` in the inferencer
+and hit the final "unsupported inner shape — safe fallback"
+`return "int[][]"`. That's a real type, so the earlier dry run never
+flagged it as unresolved — it just generated a stub that declares
+`int[][] equations`, and `piston.py`'s `convert()` throws a
+`ClassCastException` the instant it tries to cast the string `"a"` to
+`Number`. Fixed the inferencer to return `String[][]` when the inner
+elements are multi-character strings (reserving `char[][]` for genuine
+single-character grids), and added the matching `convert()`/`toJson()`
+branches to `piston.py` — which also turned up that `char[][]` and even
+plain `char[]` had no `toJson` serialization case at all, despite being
+supported on the `convert()` (input) side; added both. Re-running the
+inferencer against the whole catalog with the fix found **3 more rows**
+silently hit by the exact same bug — `Group Anagrams`, `N-Queens`,
+`Word Ladder II` — for a total of 5 regenerated and redeployed.
+
+**Final result**, confirmed live after both the data fixes and the
+`piston.py` harness fix, across several QA accounts and resume passes to
+work around the free/pro-tier 100/500-submission daily cap and an
+unrelated session-cookie TTL: **472 of 473 problems' own unmodified Java
+starter stubs now grade cleanly** (`wrong_answer` or `accepted`, never a
+harness-side error). The one exception is `Print in Order`, which was
+already honestly reframed on Dec 9 (Part 3, "Dec 9 (design-pattern
+problems)") as genuinely untestable on this platform's single-process
+grader — not a new gap, the expected one. Deployed across two Cloud Run
+revisions (`fix_java_function_starters.py`'s run needed no backend deploy —
+it's a data-only change — but the `piston.py` additions for Bugs 1 and 3
+each did).
+
 ---
 
 ## Part 4 — The algorithms, down to the code
@@ -3175,7 +3338,15 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `5ba79e0` (2026-12-10, a CSP `style-src` gap that
+**Last narrated commit:** `a647d3d` (2026-12-11, a `String[][]`
+type-inference gap in the Java harness that silently mistyped
+multi-character-string params/returns as `int[][]` — found only by
+distinguishing a reproducible failure from ordinary Piston flakiness
+across repeated QA passes; see "Dec 10/11 (Java catalog QA)" above for the
+full writeup, including the two other bugs it bundled: the Java
+starter/harness mismatch, and 12 separate pre-existing corrupted/mistyped
+test-case rows). Deployed to Cloud Run. The prior narrated commit, `5ba79e0`
+(2026-12-10, a CSP `style-src` gap that
 silently blocked Monaco's own stylesheet, and a CSRF-token mount-order race
 on `/api/start` — both found by finally opening the deployed site in a real
 browser after the merge, not by any curl/API/SQL check; see "Dec 10 (browser
