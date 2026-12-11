@@ -113,6 +113,11 @@ def main() -> int:
     if login_resp.status_code != 200:
         print(f"LOGIN FAILED: {login_resp.status_code} {login_resp.text[:400]}")
         return 1
+    csrf_token = login_resp.json().get("csrf_token")
+    if not csrf_token:
+        print("LOGIN OK but no csrf_token in response body — can't submit anything.")
+        return 1
+    session.headers["X-CSRF-Token"] = csrf_token
     print("Logged in OK.")
 
     results = []

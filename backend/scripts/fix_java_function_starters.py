@@ -131,10 +131,14 @@ def _infer_type(values: List[Any]) -> str:
                 if isinstance(row, list):
                     inner.extend(row)
             inner_type = _infer_type(inner) if inner else "int"
-            if inner_type == "String" and all(
-                isinstance(x, str) and len(x) == 1 for x in inner if x is not None
-            ):
-                return "char[][]"
+            if inner_type == "String":
+                # Multi-char strings (e.g. [["a","b"],["b","c"]] equation
+                # pairs, or [["MUC","LHR"], ...] ticket pairs) need
+                # String[][], not char[][] -- only single-char elements
+                # (a character grid) get char[][].
+                if all(isinstance(x, str) and len(x) == 1 for x in inner if x is not None):
+                    return "char[][]"
+                return "String[][]"
             if inner_type in ("int", "long", "double", "boolean"):
                 return f"{inner_type}[][]"
             return "int[][]"  # unsupported inner shape -- safe fallback
@@ -206,6 +210,7 @@ DEFAULT_FOR_TYPE: Dict[str, str] = {
     "long[][]": "new long[0][0]",
     "double[][]": "new double[0][0]",
     "char[][]": "new char[0][0]",
+    "String[][]": "new String[0][0]",
     "List<Object>": "new java.util.ArrayList<>()",
     "List<Integer>": "new java.util.ArrayList<>()",
     "List<Long>": "new java.util.ArrayList<>()",

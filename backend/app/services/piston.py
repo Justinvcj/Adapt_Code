@@ -356,6 +356,12 @@ class Main {{
             for (int i = 0; i < l.size(); i++) a[i] = (char[]) convert(l.get(i), "char[]");
             return a;
         }}
+        if (type.equals("String[][]")) {{
+            List<Object> l = (List<Object>) v;
+            String[][] a = new String[l.size()][];
+            for (int i = 0; i < l.size(); i++) a[i] = (String[]) convert(l.get(i), "String[]");
+            return a;
+        }}
         if (type.equals("List<Integer>")) {{
             List<Object> l = (List<Object>) v;
             List<Integer> out = new ArrayList<>();
@@ -432,6 +438,21 @@ class Main {{
         if (v instanceof int[][]) {{
             int[][] a = (int[][]) v; StringBuilder sb = new StringBuilder("[");
             for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(toJson(a[i])); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof String[][]) {{
+            String[][] a = (String[][]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(toJson(a[i])); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof char[][]) {{
+            char[][] a = (char[][]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(toJson(a[i])); }}
+            return sb.append("]").toString();
+        }}
+        if (v instanceof char[]) {{
+            char[] a = (char[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{ if (i > 0) sb.append(","); sb.append(jsonStr(String.valueOf(a[i]))); }}
             return sb.append("]").toString();
         }}
         if (v instanceof List) {{
