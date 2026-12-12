@@ -2734,6 +2734,134 @@ each did).
 
 ---
 
+### Dec 12 — closing out the Nov-16 audit backlog: four parallel sessions on F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32, plus F-23/F-24/F-33 confirmed
+
+With most of the Nov-16 `docs/roadmap/AUDIT_FINDINGS.md` backlog already closed by
+earlier sessions (see "Dec 10 (roadmap sweep)" above), nine findings remained
+genuinely open. Four sessions ran in parallel, each in its own git worktree, each
+scoped to a disjoint set of files to avoid stepping on each other, then merged
+back to `main` directly (no PRs, per this repo's branch policy) and deliberately
+did **not** deploy to Cloud Run themselves — one consolidated deploy happened
+afterward to avoid racing Cloud Run revisions.
+
+**F-09 (problem-sequencing lockstep)** — `get_unsolved_problem` always returned
+`unsolved[0]` in whatever order PostgREST happened to return, so every student
+saw the identical sequence within a concept/difficulty bucket. Fixed with a
+stable per-`(student_id, concept, difficulty)` sha256-seeded shuffle: the same
+student/bucket always resolves to the same pick (stable across refreshes), but
+different students get different orderings. Also trimmed the bucket query from
+`select('*')` down to the 4 columns actually used, instead of pulling every
+unsolved row's full `test_cases`/`starter_code` payload just to pick one.
+
+**F-10 (hint system disconnected from the model)** — turned out the backend
+endpoint (`POST /api/hints/reveal`) and frontend wiring already existed, added
+as a side effect of an earlier F-01 fix. What was actually broken was the
+*copy*: `frontend/src/data/hints.ts` claimed a graduated "Mastery × 0.7" / "× 0.4"
+penalty per hint tier, but the backend only ever sees one `hint_used` boolean
+and applies a flat `LAMBDA_H = 0.15` regardless of tier. Fixed the smaller way —
+corrected the UI copy to be honest about the flat penalty — rather than building
+server-side tier-tracking the backend doesn't have.
+
+**F-29 (BKT parameters never fitted)** — queried `session_events` directly before
+touching anything: once the Dec 9–11 QA-script submission bursts (4 test accounts,
+hundreds of rows each, all within 1–7 hour windows) are excluded, there are only
+~10–20 genuine human submissions in the entire table. Not enough real behavioral
+data for a meaningful per-concept EM/method-of-moments fit, so none was faked.
+What *was* fixed: `bkt_params`' cache never expired or could be invalidated (and
+the no-rows fallback path wasn't cached at all, hitting the DB on every call) —
+added a TTL plus an explicit `invalidate_bkt_params_cache()`. The "not enough data
+yet" conclusion is documented directly in `bkt.py`, not left implicit.
+
+**F-19/F-20 (diagnostic endpoint + `problems` RLS leaking hidden test cases and
+`solution_code`)** — the real security finding of this batch. `/api/diagnostic`
+was confirmed still leaking full problem rows via an unfiltered `select("*")`,
+and — more seriously — the Dec 9 fix that added a public-SELECT RLS policy on
+`problems` (to unblock grading, see "Dec 9 (night)" above) meant *any* request
+using the anon/user-JWT key could pull hidden test cases and `solution_code`
+straight from Supabase's REST API, bypassing the backend entirely. Fixed by
+moving reads of sensitive columns back to the service-role client with explicit
+column selection, and locking down the RLS policy (migration
+`2026_12_12_lock_down_problems_select.sql`). **A real near-incident happened
+during this fix**: the session applied the migration before the new code was
+deployed, which meant the *still-running old revision* lost all `problems`
+access it depended on for submit/next-problem/diagnostic/potd — caught within
+about a minute via a live curl check and rolled back immediately (re-granted
+SELECT, restored the old policy), confirmed restored before moving on. The
+correct fix order — deploy the new code first, *then* re-apply the migration —
+was sequenced properly on the second attempt, after this orchestrating session
+confirmed the consolidated backend was live. This is the textbook reason
+multi-session backend+migration work needs explicit sequencing, not just
+"the code is right": a migration and the code that depends on it must land
+in the right order against a live system, not just against `main`.
+
+**F-12 (blocking I/O inside `async def` handlers)** — every Supabase/PostgREST
+call and the direct `psycopg2.connect()` calls (`submit_quota.py`,
+`login_lockout.py`, `audit.py`) ran synchronously inside async route handlers,
+stalling the event loop under Cloud Run's `--concurrency=40 --cpu=1`. Fixed with
+a `run_db()` helper (wraps `starlette.concurrency.run_in_threadpool`) threaded
+through every blocking call, starting with the hottest path —
+`_confirm_user_exists()`, which runs on every authenticated request. Also fixed
+per-call client reconstruction: `submit_code()`/`abandon_problem()` now build one
+`get_supabase_user(jwt)` client per request and reuse it, instead of each helper
+constructing its own — deliberately left `new_supabase_admin()`'s own pattern
+untouched, since that's the Dec 9 identity-drift bug's fix, not something to undo.
+
+**F-13 (unpaginated whole-table reads)** — added `fetch_all_rows()` (pages via
+`.range()` until a short page signals exhaustion) and applied it to the genuine
+risks: `/api/problems`'s global `session_events` read, the per-student
+`session_events` reads in mastery/stats/badges/heatmap, the GDPR `export_account()`
+dump, and the admin user list. Confirmed and left alone the already-bounded cases
+(the 473-row `problems` table itself, already-paginated history). This session's
+branch was based before F-19/F-20 and F-09 landed on `main`; it merged `main` in
+mid-task and re-verified rather than racing a stale base.
+
+**F-27 (content provenance)** — the 473 problems are LeetCode-derived; this is a
+copyright/ToS exposure once the product is promoted publicly, and isn't something
+code can fix retroactively. Added an honest "where the problems come from"
+disclosure to the existing `/terms` page (already linked from the landing-page
+footer and signup flow) — no claim of original authorship or LeetCode affiliation,
+with a contact path for takedown requests. Deliberately did not attempt to rewrite
+473 problem statements into "originals" — that would take forever and isn't
+really what honest disclosure requires.
+
+**F-32 (documentation drift)** — `docs/ARCHITECTURE.md` was dated 2026-09-23 and
+still described Piston on `localhost:2000`; rewritten from scratch against the
+real current system (Cloud Run + single EC2 Piston over Tailscale, the atomic
+`record_submission()` RPC, per-student LinUCB, `/api/run`, the Piston
+back-pressure semaphore), cross-referenced against `CLAUDE.md` and this document.
+A byte-identical root-level duplicate of `ARCHITECTURE.md` was deleted.
+`SECURITY.md`'s content was already accurate (an earlier F-17 fix had updated it)
+— only its stale "last reviewed" footer needed bumping. `backend/app/core/executor.py`
+was confirmed via grep to be a dead, older Piston client never imported anywhere,
+superseded by `backend/app/services/piston.py` — deleted. Spot-checked this
+document's per-student LinUCB description against the "Dec 10 (roadmap sweep)"
+entry: already reconciled with the code (F-07 fixed it at the time).
+
+**F-23/F-24/F-33, confirmed/closed the same session** — F-24 (Tailscale key
+expiry): checked the Tailscale admin console directly — key `kLNGLZJyD311CNTRL`,
+created Nov 8 2026, expires Feb 6 2027, not an immediate concern. F-33 (GCP
+budget alerts): confirmed a real "AdaptCode" alerts-only budget exists, scoped to
+all services. F-23 (backups never run): reset the Supabase DB password (the old
+one was never recorded anywhere safe), added it as the `SUPABASE_DB_URL` GitHub
+Actions secret using the **session pooler** connection string rather than the
+direct connection — the direct connection defaults to IPv6-only unless you pay
+for Supabase's IPv4 add-on, while the session pooler is IPv4-proxied for free,
+which is what a GitHub Actions runner needs — then manually triggered
+`.github/workflows/supabase-backup.yml` via `workflow_dispatch` and confirmed it
+went green end to end (a real `pg_dump` artifact produced, 90-day retention). This
+genuinely closes F-23; before this, the workflow existed but had never actually
+run, so backups were not "handled" despite the file existing.
+
+**Consolidated deploy**: after all four sessions merged, pulled `main` locally
+(clean fast-forward, no conflicts), ran the full backend suite (102 passed, the
+same 2 pre-existing unrelated failures as always — `test_api.py::test_get_next_problem`,
+`test_login_lockout.py::test_api_login_successful_clears_lockout`), then deployed
+via `gcloud builds submit --config=backend/cloudbuild.yaml .` and verified
+`/health` live (`piston_reachable: true`, `supabase_configured: true`) before
+letting the F-19/F-20 session re-apply its migration against the now-current code.
+
+---
+
 ## Part 4 — The algorithms, down to the code
 
 ### Bayesian Knowledge Tracing (BKT) — `backend/app/services/bkt.py`
@@ -3338,7 +3466,12 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `2831113` (2026-12-11, a `String[][]`
+**Last narrated commit:** `5956429` (2026-12-12, closing out
+nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
+— across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed; see "Dec 12"
+above for the full writeup, including a real near-incident where a migration was
+applied before its dependent code was deployed, caught and rolled back within a
+minute). Deployed to Cloud Run. The prior narrated commit, `2831113` (2026-12-11, a `String[][]`
 type-inference gap in the Java harness that silently mistyped
 multi-character-string params/returns as `int[][]` — found only by
 distinguishing a reproducible failure from ordinary Piston flakiness
