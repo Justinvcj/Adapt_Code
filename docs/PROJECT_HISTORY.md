@@ -2794,6 +2794,32 @@ multi-session backend+migration work needs explicit sequencing, not just
 "the code is right": a migration and the code that depends on it must land
 in the right order against a live system, not just against `main`.
 
+The redeploy itself surfaced a **second real bug**, a genuine merge-integration
+collision invisible to either session's own test suite: the F-12/F-13 session's
+`select_next_problem()` called `get_unsolved_problem(..., client=client)`, but
+the F-19/F-20 session's rewritten `get_unsolved_problem()` never gained a
+`client` parameter — a 100%-reproducible `TypeError` on every `/api/next-problem`
+call, caught only because the F-19/F-20 session's own live-verify pass actually
+exercised that endpoint against the freshly deployed revision rather than
+stopping at diagnostic/potd. Fixed (`0223820`: `client: Optional[Any] = None`,
+defaulting to `new_supabase_admin()`, not the user-JWT fallback the other F-12
+helpers use, since `problems` now has zero grants for that role), redeployed,
+and reverified live (`/api/next-problem` returns a clean 200 again).
+
+Applying the RLS migration itself required a real human approval step —
+the agent tooling correctly declined to self-authorize a production RLS change
+without it, surfaced the request explicitly, and waited. Once approved, the
+migration (`DROP POLICY "problems readable by anyone"`; `REVOKE ALL ... FROM
+anon, authenticated`) was applied via the Supabase MCP server and verified on
+both sides of the boundary: `pg_policy` now returns zero rows for
+`public.problems` (no SELECT policy left for any non-service-role caller), a
+direct `curl` against `{SUPABASE_URL}/rest/v1/problems` using the real
+`NEXT_PUBLIC_SUPABASE_ANON_KEY` now returns `401 permission denied for table
+problems` (confirming the actual vulnerability is closed, not just the app-layer
+symptom), and `/api/next-problem`/`/api/problem/potd` through the real backend
+still return clean 200s via the service-role client. **F-19/F-20 is fully closed
+as of this verification**, not just code-complete.
+
 **F-12 (blocking I/O inside `async def` handlers)** — every Supabase/PostgREST
 call and the direct `psycopg2.connect()` calls (`submit_quota.py`,
 `login_lockout.py`, `audit.py`) ran synchronously inside async route handlers,
@@ -3466,12 +3492,16 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `5956429` (2026-12-12, closing out
+**Last narrated commit:** `0223820` (2026-12-12, closing out
 nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
 — across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed; see "Dec 12"
 above for the full writeup, including a real near-incident where a migration was
-applied before its dependent code was deployed, caught and rolled back within a
-minute). Deployed to Cloud Run. The prior narrated commit, `2831113` (2026-12-11, a `String[][]`
+applied before its dependent code was deployed (caught and rolled back within a
+minute), a genuine merge-integration bug between two sessions' changes that only
+showed up once `/api/next-problem` was actually exercised live, and the RLS
+migration itself, which correctly required a real human approval step before an
+agent would apply it to production — confirmed closed on both the app and
+database side afterward). Deployed to Cloud Run. The prior narrated commit, `2831113` (2026-12-11, a `String[][]`
 type-inference gap in the Java harness that silently mistyped
 multi-character-string params/returns as `int[][]` — found only by
 distinguishing a reproducible failure from ordinary Piston flakiness
