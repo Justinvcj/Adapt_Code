@@ -3,6 +3,8 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import httpx
 import json
+import hashlib
+import random
 import numpy as np
 
 from app.core.config import settings
@@ -202,34 +204,63 @@ async def get_recent_events(jwt: str, user_id: str, limit: int = 5):
     res = supabase.table("session_events").select("*").eq("student_id", user_id).order("timestamp", desc=True).limit(limit).execute()
     return res.data or []
 
+_PROBLEM_PICK_COLUMNS = "problem_id,title,concept_tag,difficulty_level"
+
+def _stable_shuffled(items: list, seed_key: str) -> list:
+    """Shuffle `items` deterministically from `seed_key`.
+
+    F-09: `get_unsolved_problem` used to return `unsolved[0]` — the first row
+    in whatever order PostgREST happened to return, so every student solving
+    a given concept/difficulty bucket got the exact same problem sequence in
+    lockstep. A per-(student, bucket) seed instead gives each student their
+    own fixed ordering of that bucket — stable across repeated calls (so a
+    page refresh or retry doesn't shuffle the in-progress pick out from under
+    them) but different between students, which is the minimum fix the audit
+    asked for (least-recently-shown would need tracking a last-shown
+    timestamp per problem, a bigger schema change left for later).
+    """
+    if len(items) <= 1:
+        return list(items)
+    seed = int(hashlib.sha256(seed_key.encode()).hexdigest(), 16)
+    shuffled = list(items)
+    random.Random(seed).shuffle(shuffled)
+    return shuffled
+
 async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str):
     # F-20: problems is service_role-only now (no public SELECT policy) —
     # see get_problem() above. The session_events lookup below is already
     # explicitly scoped to this user_id in the query itself, so reading it
     # via the service_role client doesn't widen what this function can see.
     supabase = new_supabase_admin()
-    # Find all problems matching concept and difficulty
-    prob_res = supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", difficulty).execute()
+    # Select only the columns this function actually uses (F-09) — the old
+    # `select("*")` pulled every unsolved row's full test_cases/starter_code/
+    # solution payload for the whole bucket just to read four fields off one
+    # of them. Combined with the F-20 admin-client switch above, this also
+    # means even a bug that accidentally returned one of these rows raw
+    # couldn't leak solution_code/hidden test_cases — they were never
+    # selected in the first place.
+    prob_res = supabase.table("problems").select(_PROBLEM_PICK_COLUMNS).eq("concept_tag", concept).eq("difficulty_level", difficulty).execute()
     problems = prob_res.data or []
-    
+
     if not problems:
         # Fallback to any difficulty for this concept
-        prob_res = supabase.table("problems").select("*").eq("concept_tag", concept).execute()
+        prob_res = supabase.table("problems").select(_PROBLEM_PICK_COLUMNS).eq("concept_tag", concept).execute()
         problems = prob_res.data or []
         if not problems:
             # Absolute fallback
-            prob_res = supabase.table("problems").select("*").limit(1).execute()
+            prob_res = supabase.table("problems").select(_PROBLEM_PICK_COLUMNS).limit(1).execute()
             problems = prob_res.data or []
             if not problems:
                 return {}
-    
+
     # Try to find one not solved by user
     solved_res = supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute()
     solved_ids = {row["problem_id"] for row in (solved_res.data or [])}
-    
+
     unsolved = [p for p in problems if str(p["problem_id"]) not in solved_ids]
-    selected = unsolved[0] if unsolved else problems[0]
-    
+    pool = unsolved if unsolved else problems
+    selected = _stable_shuffled(pool, f"{user_id}:{concept}:{difficulty}")[0]
+
     return {
         "id": selected["problem_id"],
         "title": selected["title"],

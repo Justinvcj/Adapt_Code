@@ -19,7 +19,7 @@ export default function TermsPage() {
     <main style={{ maxWidth: 760, margin: '0 auto', padding: '64px 24px 96px', color: 'var(--tx)', lineHeight: 1.6 }}>
       <Link href="/" style={{ color: 'var(--tx-2)', fontSize: 13 }}>← Back</Link>
       <h1 style={{ fontSize: 28, marginTop: 24, marginBottom: 16 }}>Terms of Service</h1>
-      <p style={{ color: 'var(--tx-2)', fontSize: 13, marginBottom: 32 }}>Last updated: 2026-11-08</p>
+      <p style={{ color: 'var(--tx-2)', fontSize: 13, marginBottom: 32 }}>Last updated: 2026-12-12</p>
 
       <section>
         <h2 style={{ fontSize: 18, marginTop: 24, marginBottom: 10 }}>1. What AdaptCode is</h2>
@@ -52,7 +52,12 @@ export default function TermsPage() {
       </section>
 
       <section>
-        <h2 style={{ fontSize: 18, marginTop: 24, marginBottom: 10 }}>7. Contact</h2>
+        <h2 style={{ fontSize: 18, marginTop: 24, marginBottom: 10 }}>7. Where the problems come from</h2>
+        <p>AdaptCode&apos;s practice catalogue is inspired by, and in many cases derived from, publicly known coding-interview problem sets that have circulated across the industry for years (most closely associated with sites such as LeetCode). We did not originally author these problems. We do not claim original authorship of the underlying problem concepts, and we make no claim of affiliation with, or endorsement by, LeetCode or any other site. If you are a rights holder and believe content here should be removed or attributed differently, contact us via the issue tracker below and we will act promptly.</p>
+      </section>
+
+      <section>
+        <h2 style={{ fontSize: 18, marginTop: 24, marginBottom: 10 }}>8. Contact</h2>
         <p>Questions? Open an issue at <a href="https://github.com/Justinvcj/Adapt_Code/issues">github.com/Justinvcj/Adapt_Code/issues</a>.</p>
       </section>
     </main>
