@@ -1,93 +1,145 @@
 # AdaptCode System Architecture
 
-**Last Updated:** 2026-09-23
+**Last updated:** 2026-12-12 (rewritten from scratch; the previous version
+dated 2026-09-23 described a `localhost:2000` Piston setup that was replaced
+in November).
 
-> **Stale (flagged 2026-11-16).** This file predates the Cloud Run + EC2 +
-> Tailscale deployment and still describes Piston on `localhost`. The current
-> as-built description and the target design are in
-> [`docs/roadmap/ARCHITECTURE.md`](roadmap/ARCHITECTURE.md).
+AdaptCode is an intelligent tutoring system that evaluates student code
+submissions, tracks their knowledge probabilistically, and adaptively
+recommends their next practice problem.
 
-AdaptCode is an intelligent tutoring system that evaluates student code submissions, tracks their knowledge probabilistically, and adaptively recommends their next practice problem.
-
-This document describes the implemented architecture.
-
-## 1. High-Level Components
-
-1. **Frontend (Next.js 14 App Router)**
-   - Renders the Monaco editor.
-   - Manages user authentication via Supabase Auth.
-   - Manages routing for dashboards, problem solving, and onboarding.
-
-2. **Backend (FastAPI)**
-   - Acts as the orchestrator.
-   - Modulates AI explanations, telemetry storage, code execution, and adaptive algorithms.
-   - Interacts with the Supabase database via the official Python SDK.
-
-3. **Code Execution (Piston)**
-   - A standalone Docker container (`ghcr.io/engineer-man/piston`) running on port 2000.
-   - Provides a REST API to securely execute Python, Java, C++, and JS code in ephemeral sandboxes.
-
-4. **Database (Supabase / PostgreSQL)**
-   - Central state store for problems, session telemetry, mastery scores, and ML agent parameters.
+This document is a concise, current description of the deployed system. For
+depth, see:
+- [`CLAUDE.md`](../CLAUDE.md) — "Architecture" and "Current state" sections,
+  kept rigorously up to date; treat it as the source of truth if anything here
+  ever drifts.
+- [`docs/PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — the full narrative of
+  every phase, pivot, bug, and fix, in order, at interview depth.
+- [`docs/roadmap/ARCHITECTURE.md`](roadmap/ARCHITECTURE.md) — a deeper,
+  dated (2026-11-16) as-built/target architecture writeup produced for the
+  roadmap. Treat it as a historical snapshot, not current state: most of the
+  gaps its "Part A" describes (no per-student bandit state, no atomic submit
+  transaction, no real Run endpoint, no Piston back-pressure, a broken Java
+  harness) were closed in the work PROJECT_HISTORY.md's "Dec 10 (roadmap
+  sweep)" entry narrates.
+- [`SECURITY.md`](../SECURITY.md) — the security posture and threat model.
 
 ---
 
-## 2. The Adaptive Loop (Data Flow)
+## 1. High-level components
 
-The core value of AdaptCode lies in its adaptive loop, triggered whenever a student submits code via `/api/submit` in `backend/app/routers/problems.py`.
+1. **Frontend — Next.js 14 (App Router), `frontend/`.** Deployed on Vercel.
+   Renders the Monaco editor, the mastery/concept-graph UI, and the adaptive
+   "next problem" flow. Falls back to static mock data
+   (`frontend/src/data/problems.ts`) if `NEXT_PUBLIC_API_URL` is unset or the
+   API 5xxs, so the UI never crashes offline.
 
-### Phase 1: Evaluation
-1. The backend receives the student's code.
-2. It fetches the problem's hidden test cases from `supabase.table("problems")`.
-3. It POSTs the code and test cases to the **Piston API** (`localhost:2000`).
-4. Piston evaluates the code and returns stdout/stderr and exit codes.
-5. The backend compares actual output against expected output and generates a `verdict` (`Accepted`, `Wrong Answer`, `Runtime Error`, `Compilation Error`).
+2. **Backend ("Brain") — FastAPI, `backend/`.** Hosted on Google Cloud Run.
+   Orchestrates authentication, telemetry storage, code execution, and the
+   adaptive algorithms (BKT + LinUCB). Talks to Supabase via the official
+   Python SDK (mixed user-JWT and service-role clients) and to the Piston
+   sandbox over a Tailscale sidecar.
 
-### Phase 2: Bayesian Knowledge Tracing (BKT) Update
-1. The backend computes an `effective_weight` for the problem based on its difficulty.
-2. It calls `update_mastery()` in `app.services.bkt` with the student's current mastery probability (fetched from `mastery_scores`) and the verdict (1 for Accepted, 0 for failure).
-3. The new mastery probability is saved back to `mastery_scores`.
+3. **Code sandbox — Piston, on a single AWS EC2 instance,** reached only over
+   Tailscale VPN (no public port). Executes submitted Python/Java code in
+   ephemeral, resource-capped runtimes. A bounded semaphore in
+   `backend/app/services/piston.py` caps backend-side concurrency so a burst
+   of submissions can't starve the single instance (this sandbox has a real,
+   demonstrated capacity ceiling under synchronized bursts — see
+   `docs/PROJECT_HISTORY.md`'s Dec 10 QA entries). JavaScript and C++ are
+   accepted as stored starter-code/harness data but rejected server-side on
+   `/api/submit` (400) to keep load on the single instance manageable; only
+   Python and Java are offered in the submission language picker.
 
-### Phase 3: Telemetry & State Logging
-1. The backend inserts a record into `session_events`, recording the exact time, compile errors, hint usage, and final verdict.
-
-### Phase 4: LinUCB Contextual Bandit (Next Problem Selection)
-1. The backend instantiates a `LinUCBAgent` and loads the student's personalized matrices (`A` and `b`) from the `agent_state` table.
-2. It builds a contextual feature vector `x` summarizing the student's recent performance (streak, error rates, time on task) and current mastery.
-3. The agent selects an `action` index (0-4), mapping to pedagogical strategies:
-   - `0: easier_problem`
-   - `1: same_difficulty`
-   - `2: harder_problem`
-   - `3: redirect_prerequisite`
-   - `4: hint_augmented` *(Currently unsupported in router)*
-4. Based on the selected action, the backend queries the database for an unsolved problem matching the target concept and difficulty.
-5. The backend computes the `reward` for the *previous* problem, updates the LinUCB agent's state, and saves the matrices back to `agent_state`.
-
-### Phase 5: LLM Diagnostics (Background Task)
-1. If the verdict is not `Accepted`, the backend fires a FastAPI background task calling `gemini.py`.
-2. The Gemini API analyzes the code and the failed test case, returning structured JSON via Pydantic (`what_went_wrong`, `why_approach_fails`, `concept_to_review`).
-3. This explanation is stored in the `explanations` table, which the frontend polls via `/api/explanation/{event_id}`.
+4. **Database + Auth — Supabase (Postgres + hybrid email/password and Google
+   OAuth).** One project (`mnsuaqcrvnocvgbfreei`) serves both production and
+   all prior development/testing — there is no separate dev project. Central
+   state store for the problem catalogue (473 problems), session telemetry,
+   mastery scores, and per-student bandit state.
 
 ---
 
-## 3. Database Schema Layout
+## 2. The adaptive loop (submission pipeline)
 
-| Table | Purpose | Critical Fields |
-|-------|---------|----------------|
-| `users` | Auth and profiles | `user_id`, `email`, `is_pro` |
-| `problems` | The curriculum | `problem_id`, `concept_tag`, `difficulty_level`, `test_cases` |
-| `sessions` | Grouped learning sessions | `session_id`, `student_id`, `session_number` |
-| `session_events` | Granular telemetry | `event_id`, `student_id`, `problem_id`, `final_verdict` |
-| `mastery_scores` | BKT current state | `student_id`, `concept_tag`, `mastery_probability` |
-| `agent_state` | LinUCB personalized models | `student_id`, `a_matrices`, `b_vectors` |
-| `explanations` | LLM tutoring outputs | `session_event_id`, `what_went_wrong`, `status` |
+Triggered whenever a student submits code via `/api/submit` in
+`backend/app/routers/problems.py`. The pipeline runs as a single atomic
+transaction via the `record_submission()` Postgres RPC (added in the Dec 10
+roadmap sweep, closing an earlier gap where 4-5 independent HTTP writes could
+leave mastery/telemetry/bandit state inconsistent on a mid-request crash).
+
+### Phase 1 — Evaluation
+1. The backend loads the problem's hidden test cases from `public.problems`.
+2. It calls the Piston sandbox (`backend/app/services/piston.py`) once per
+   test case, through the Tailscale-only EC2 host, behind the concurrency
+   semaphore.
+3. Piston returns stdout/stderr/exit code per case; the backend derives a
+   verdict (`Accepted`, `Wrong Answer`, `Runtime Error`, `Compilation Error`).
+4. A separate `/api/run` endpoint (added Dec 10) lets the frontend's "Run"
+   button execute only the problem's *visible* test cases, without touching
+   mastery/bandit state or counting against the submission cap.
+
+### Phase 2 — Bayesian Knowledge Tracing (BKT) update
+1. The backend computes a difficulty- and evidence-weighted update (see
+   `backend/app/services/bkt.py`'s `update_mastery(prior, w)`), where `w` is
+   real evidence strength, not a placeholder — `w=0.0` means "the student got
+   it wrong" (lowers mastery), and `w=None` means "no evidence either way"
+   (true no-op, used by resubmission/abandon paths after a Dec 10 bug fix).
+2. The new mastery probability is written to `mastery_scores`.
+
+### Phase 3 — Telemetry
+1. The backend inserts a row into `session_events` with server-derived
+   fields only (hint usage, attempt count, elapsed time, compile errors are
+   computed server-side from `active_problem_state`, not trusted from the
+   client — this closed a gaming vector where a client could claim "first
+   try, no hints").
+
+### Phase 4 — LinUCB contextual bandit (next-problem selection)
+1. The backend loads the student's own personalized `A`/`b` matrices from
+   `agent_state`, keyed per student (fixed Dec 10 — this used to be one
+   shared global row for every student).
+2. It builds a context vector from recent performance and current mastery,
+   selects a pedagogical action (easier / same / harder / prerequisite
+   redirect), and queries for a matching unsolved problem.
+3. The reward used to update the bandit is attributed to the verdict of the
+   problem the action actually produced, not a stale prior-problem signal.
+
+### Phase 5 — LLM diagnostics (background task)
+1. If the verdict is not `Accepted`, a FastAPI background task calls
+   `backend/app/services/gemini.py`.
+2. Gemini analyzes the code and failing test case, returning structured JSON
+   (`what_went_wrong`, `why_approach_fails`, `concept_to_review`), stored in
+   `explanations` and polled by the frontend via
+   `/api/explanation/{event_id}`.
 
 ---
 
-## 4. Known Architectural Deficiencies
-*(See `REPOSITORY_AUDIT.md` for a complete list)*
+## 3. Database schema (summary)
 
-- **Transactions:** The 5-phase adaptive loop described above performs 5+ sequential database writes via HTTP. There is no SQL transaction block. If the server crashes mid-request, the BKT mastery might update while the `session_events` log fails, leaving the system in an inconsistent state.
-- **Serialization:** LinUCB serialization requires refactoring to correctly support Dictionary mapping to JSON arrays.
-- **Table Missing:** The `explanations` table referenced in Phase 5 is missing from `schema.sql`.
+| Table | Purpose | Notes |
+|---|---|---|
+| `users` | Auth/profile | `role`, `is_pro`, `display_name` |
+| `problems` | The curriculum | 473 rows; `test_cases` and `starter_code` JSONB incl. `_meta` (function name, parameter types) |
+| `sessions` | Grouped learning sessions | one long session per user in practice |
+| `session_events` | Granular, server-derived telemetry | one row per submit/abandon |
+| `mastery_scores` | BKT current state | unique `(student_id, concept_tag)` |
+| `agent_state` | Per-student LinUCB matrices | one row per student (fixed Dec 10; was one shared row) |
+| `active_problem_state` | Start time per (student, problem) | backs server-derived elapsed time |
+| `explanations` | LLM tutoring output | unique per event |
+| `bkt_params` | Per-concept BKT calibration | created/seeded Dec 9 (previously defined in `schema.sql` but never created live) |
+| `login_attempts`, `audit_log`, `system_failures` | Security/ops | RLS enabled, backend writes via direct Postgres |
 
+The authoritative schema is `backend/schema.sql`, kept in sync with the live
+database and tracked by `backend/migrations/README.md`'s migration ledger
+(added in the Dec 10 roadmap sweep, closing a prior gap where the live
+database and the checked-in schema could silently diverge).
+
+---
+
+## 4. What's still open
+
+See `docs/roadmap/AUDIT_FINDINGS.md` (git-ignored; not in this public repo's
+tracked history) for the live-tracked backlog, and `docs/PROJECT_HISTORY.md`
+for what has already been fixed. As of this writing, known open items include:
+Tailscale auth-key expiry monitoring, GCP/AWS budget alerts, an unexercised
+backup-restore workflow, and `agent_params`'s overly-open RLS policy pending
+an owner decision on whether to drop it (see `CLAUDE.md`'s guardrails).

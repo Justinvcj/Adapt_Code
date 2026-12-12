@@ -3,6 +3,8 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import httpx
 import json
+import hashlib
+import random
 import numpy as np
 
 from app.core.config import settings
@@ -179,10 +181,18 @@ async def _resolve_problem_id(problem_id_or_slug: str) -> str:
         return str(_uuid.uuid5(_uuid.NAMESPACE_DNS, f"adaptcode.problem.{slug}"))
 
 
-async def get_problem(jwt: str, problem_id: str, client: Optional[Any] = None):
+async def get_problem(jwt: str, problem_id: str):
+    # F-20: `problems` RLS now has no public SELECT policy (see
+    # 2026_12_12_lock_down_problems_select.sql) — the Dec 9 "readable by
+    # anyone" policy let any anon/authenticated key pull solution_code and
+    # hidden test_cases straight off PostgREST, bypassing _strip_answer_fields()
+    # entirely. This internal helper still needs the hidden fields (grading
+    # needs test_cases, the leak-guard needs solution_code) so it reads via
+    # the service_role client instead of the no-longer-sufficient user JWT —
+    # there's no per-request user client to reuse here either way (F-12).
     pid = await _resolve_problem_id(problem_id)
-    supabase = client or get_supabase_user(jwt)
-    res = await run_db(supabase.table("problems").select("*").eq("problem_id", pid).execute)
+    admin = new_supabase_admin()
+    res = await run_db(admin.table("problems").select("*").eq("problem_id", pid).execute)
     if not res.data:
         raise HTTPException(status_code=404, detail="Problem not found")
     return res.data[0]
@@ -197,19 +207,51 @@ async def get_recent_events(jwt: str, user_id: str, limit: int = 5, client: Opti
     res = await run_db(supabase.table("session_events").select("*").eq("student_id", user_id).order("timestamp", desc=True).limit(limit).execute)
     return res.data or []
 
-async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str, client: Optional[Any] = None):
-    supabase = client or get_supabase_user(jwt)
-    # Find all problems matching concept and difficulty
-    prob_res = await run_db(supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", difficulty).execute)
+_PROBLEM_PICK_COLUMNS = "problem_id,title,concept_tag,difficulty_level"
+
+def _stable_shuffled(items: list, seed_key: str) -> list:
+    """Shuffle `items` deterministically from `seed_key`.
+
+    F-09: `get_unsolved_problem` used to return `unsolved[0]` — the first row
+    in whatever order PostgREST happened to return, so every student solving
+    a given concept/difficulty bucket got the exact same problem sequence in
+    lockstep. A per-(student, bucket) seed instead gives each student their
+    own fixed ordering of that bucket — stable across repeated calls (so a
+    page refresh or retry doesn't shuffle the in-progress pick out from under
+    them) but different between students, which is the minimum fix the audit
+    asked for (least-recently-shown would need tracking a last-shown
+    timestamp per problem, a bigger schema change left for later).
+    """
+    if len(items) <= 1:
+        return list(items)
+    seed = int(hashlib.sha256(seed_key.encode()).hexdigest(), 16)
+    shuffled = list(items)
+    random.Random(seed).shuffle(shuffled)
+    return shuffled
+
+async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str):
+    # F-20: problems is service_role-only now (no public SELECT policy) —
+    # see get_problem() above. The session_events lookup below is already
+    # explicitly scoped to this user_id in the query itself, so reading it
+    # via the service_role client doesn't widen what this function can see.
+    supabase = new_supabase_admin()
+    # Select only the columns this function actually uses (F-09) — the old
+    # `select("*")` pulled every unsolved row's full test_cases/starter_code/
+    # solution payload for the whole bucket just to read four fields off one
+    # of them. Combined with the F-20 admin-client switch above, this also
+    # means even a bug that accidentally returned one of these rows raw
+    # couldn't leak solution_code/hidden test_cases — they were never
+    # selected in the first place.
+    prob_res = await run_db(supabase.table("problems").select(_PROBLEM_PICK_COLUMNS).eq("concept_tag", concept).eq("difficulty_level", difficulty).execute)
     problems = prob_res.data or []
 
     if not problems:
         # Fallback to any difficulty for this concept
-        prob_res = await run_db(supabase.table("problems").select("*").eq("concept_tag", concept).execute)
+        prob_res = await run_db(supabase.table("problems").select(_PROBLEM_PICK_COLUMNS).eq("concept_tag", concept).execute)
         problems = prob_res.data or []
         if not problems:
             # Absolute fallback
-            prob_res = await run_db(supabase.table("problems").select("*").limit(1).execute)
+            prob_res = await run_db(supabase.table("problems").select(_PROBLEM_PICK_COLUMNS).limit(1).execute)
             problems = prob_res.data or []
             if not problems:
                 return {}
@@ -217,10 +259,11 @@ async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty:
     # Try to find one not solved by user
     solved_res = await run_db(supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute)
     solved_ids = {row["problem_id"] for row in (solved_res.data or [])}
-    
+
     unsolved = [p for p in problems if str(p["problem_id"]) not in solved_ids]
-    selected = unsolved[0] if unsolved else problems[0]
-    
+    pool = unsolved if unsolved else problems
+    selected = _stable_shuffled(pool, f"{user_id}:{concept}:{difficulty}")[0]
+
     return {
         "id": selected["problem_id"],
         "title": selected["title"],
@@ -668,13 +711,17 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
     return next_problem
 
 def _strip_answer_fields(problem: dict) -> dict:
-    """Remove hidden test cases and the reference solution before a problem
-    row leaves the server. Every endpoint that returns a problem to a student
-    must route through this — found 2026-12-10 that /api/diagnostic and
-    /api/problems/{id} were returning solution_code and hidden test cases
-    unfiltered (select("*")), letting any signed-in user read the answer."""
+    """Remove hidden test cases and every answer-revealing field before a
+    problem row leaves the server. Every endpoint that returns a problem to a
+    student must route through this — found 2026-12-10 that /api/diagnostic
+    and /api/problems/{id} were returning solution_code and hidden test
+    cases unfiltered (select("*")), letting any signed-in user read the
+    answer. solution_explanation (prose walkthrough of the solution, same
+    leak class as solution_code) was found missing from this list while
+    fixing F-19/F-20 and added the same way."""
     problem = dict(problem)
     problem.pop("solution_code", None)
+    problem.pop("solution_explanation", None)
     tcs = problem.get("test_cases")
     if isinstance(tcs, list):
         problem["test_cases"] = [tc for tc in tcs if not (isinstance(tc, dict) and tc.get("is_hidden"))]
@@ -685,10 +732,18 @@ async def run_diagnostic(user: CurrentUser = Depends(get_current_user)):
     user_id = user.user_id
     diagnostic_concepts = ["basic_syntax", "loops", "arrays", "strings", "hashing"]
     problems = []
-    supabase = get_supabase_user(user.jwt)
+    # F-19/F-20: this used to read via the user-JWT client under a public
+    # "problems readable by anyone" RLS policy (added 2026-12-09 for an
+    # unrelated grading-404 fix) — that policy let the raw rows, including
+    # solution_code and hidden test_cases, come back over PostgREST before
+    # _strip_answer_fields() ever ran. The policy is now dropped (see
+    # 2026_12_12_lock_down_problems_select.sql); reads go through the
+    # service_role client and _strip_answer_fields() below is the only place
+    # those fields get removed before the response leaves the server.
+    admin = new_supabase_admin()
 
     for concept in diagnostic_concepts:
-        res = await run_db(supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", "easy").limit(2).execute)
+        res = await run_db(admin.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", "easy").limit(2).execute)
         if res.data:
             problems.extend(_strip_answer_fields(p) for p in res.data)
 

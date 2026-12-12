@@ -4,7 +4,16 @@ export type Hint = {
   tier: HintTier;
   title: string;
   body: string;
-  mastery_multiplier: number;   // multiplied into the BKT weight on correct solve
+  // F-10 (2026-12-12): this per-tier value is NOT currently read by the
+  // backend. backend/app/services/bkt.py's compute_effective_weight() only
+  // ever sees a single `hint_used` boolean (set by POST /api/hints/reveal
+  // the first time ANY tier is opened for an attempt) and applies one flat
+  // LAMBDA_H = 0.15 penalty regardless of which tier that was — there's no
+  // tier-aware weighting to match against. Kept here as a recorded intent
+  // for a possible future graduated-penalty feature; see TIER_PENALTY_LABEL
+  // below for what's actually shown to students (must match the real flat
+  // behavior, not this field).
+  mastery_multiplier: number;
 };
 
 export type ProblemHints = {
@@ -18,10 +27,19 @@ export const TIER_LABEL: Record<HintTier, string> = {
   near_solution: 'Near-solution',
 };
 
+// F-10 (2026-12-12): these used to claim a graduated 0.7x/0.4x penalty per
+// tier, with "nudge" shown as free. That never matched reality: opening ANY
+// tier (nudge included) sets the same `hint_used` flag server-side
+// (backend/app/routers/problems.py's /api/hints/reveal doesn't branch on
+// `tier`), and bkt.py applies one flat LAMBDA_H = 0.15 evidence-weight
+// penalty regardless of which hint was opened or how many. Fixed the copy
+// to say that honestly instead of changing the backend to actually compute
+// a 3-tier penalty, since nothing tracks *which* tier was revealed
+// server-side today — that would be the bigger of the two possible fixes.
 export const TIER_PENALTY_LABEL: Record<HintTier, string> = {
-  nudge:         'No penalty',
-  scaffold:      'Mastery × 0.7',
-  near_solution: 'Mastery × 0.4',
+  nudge:         '−15% mastery credit',
+  scaffold:      '−15% mastery credit',
+  near_solution: '−15% mastery credit',
 };
 
 /**

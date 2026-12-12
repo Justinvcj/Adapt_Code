@@ -375,4 +375,6 @@ running with `"*"` for everyone) — not a hard crash on boot.
 
 ---
 
-Last reviewed: 2026-11-11.
+Last reviewed: 2026-12-12 (confirmed §3's CSRF/cookie description still
+matches `backend/app/core/csrf.py` and `backend/app/routers/auth.py`; no
+content changes needed beyond this date bump).
