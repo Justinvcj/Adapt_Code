@@ -159,7 +159,14 @@ export default function ProblemPage() {
   const [cTab, setCTab] = useState<'tc' | 'result'>('tc');
   const [lang, setLang] = useState<string>('python');
   const starter = (l: string) => problem?.starter[l as 'java' | 'python' | 'javascript' | 'cpp'] ?? '';
+  const draftKey = (l: string) => `adaptcode.draft.${slug}.${l}`;
   const [code, setCode] = useState<string>(starter('python'));
+  // Real local persistence backing the editor's "Restored from local" /
+  // "Autosaved" status labels below -- previously both were hardcoded text
+  // with no actual localStorage read/write anywhere in this file, so they
+  // claimed a safety net that didn't exist (a student who navigated away
+  // lost whatever they'd typed, with the UI falsely implying otherwise).
+  const [restoredFromLocal, setRestoredFromLocal] = useState(false);
   const [attemptCount, setAttemptCount] = useState(1);
   const [compileErrors, setCompileErrors] = useState(0);
   const [running, setRunning] = useState(false);
@@ -188,7 +195,44 @@ export default function ProblemPage() {
   const dragRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { setCode(starter(lang)); }, [lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Also re-syncs when `problem` itself changes identity (the real backend
+  // problem replacing the initial static-fallback/undefined one once the
+  // async fetch above resolves) -- without this, a student opening any
+  // problem for the first time saw an empty or stale editor until they
+  // manually switched languages or hit "Reset to starter code", because
+  // `problem` arrives asynchronously after this effect's first run.
+  //
+  // Prefers a real saved draft (see the save effect below) over the starter
+  // code when one exists for this problem+language, and tracks whether that
+  // happened so the status bar can honestly say so instead of always
+  // claiming "Restored from local" regardless of reality.
+  useEffect(() => {
+    let draft: string | null = null;
+    try { draft = localStorage.getItem(draftKey(lang)); } catch { /* storage disabled */ }
+    if (draft) {
+      setCode(draft);
+      setRestoredFromLocal(true);
+    } else {
+      setCode(starter(lang));
+      setRestoredFromLocal(false);
+    }
+  }, [lang, problem]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Debounced autosave of the in-progress code to localStorage, per
+  // problem+language, so the "Autosaved" label is true rather than cosmetic.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        if (code && code !== starter(lang)) {
+          localStorage.setItem(draftKey(lang), code);
+        } else {
+          localStorage.removeItem(draftKey(lang));
+        }
+      } catch { /* storage disabled */ }
+    }, 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, lang, slug]);
 
   useEffect(() => {
     const move = (e: MouseEvent) => {
@@ -577,7 +621,12 @@ export default function ProblemPage() {
               <button
                 className="ed-icon"
                 title="Reset to starter code"
-                onClick={() => { setCode(starter(lang)); toast('Reset to starter code'); }}
+                onClick={() => {
+                  setCode(starter(lang));
+                  setRestoredFromLocal(false);
+                  try { localStorage.removeItem(draftKey(lang)); } catch { /* storage disabled */ }
+                  toast('Reset to starter code');
+                }}
               ><Undo size={14} /></button>
             </div>
           </div>
@@ -600,7 +649,7 @@ export default function ProblemPage() {
               }}
             />
           </div>
-          <div className="ed-status"><span>Restored from local</span><span>Ln 1, Col 1</span></div>
+          <div className="ed-status"><span>{restoredFromLocal ? 'Restored from local' : 'Starter code'}</span><span>Ln 1, Col 1</span></div>
           <div className="console">
             <div className="con-tabs">
               {([['tc', 'Testcase', ClipboardCheck], ['result', 'Test Result', Terminal]] as const).map(([k, l, Ic]) => (
