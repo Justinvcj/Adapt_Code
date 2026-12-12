@@ -229,12 +229,17 @@ def _stable_shuffled(items: list, seed_key: str) -> list:
     random.Random(seed).shuffle(shuffled)
     return shuffled
 
-async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str):
+async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str, client: Optional[Any] = None):
     # F-20: problems is service_role-only now (no public SELECT policy) —
     # see get_problem() above. The session_events lookup below is already
     # explicitly scoped to this user_id in the query itself, so reading it
     # via the service_role client doesn't widen what this function can see.
-    supabase = new_supabase_admin()
+    # Unlike get_mastery_vector()/get_recent_events() (F-12's `client or
+    # get_supabase_user(jwt)` pattern), a passed-in `client` here still has
+    # to be service_role-capable — the user-JWT client has no SELECT access
+    # to `problems` at all post-F-20 — so there's no user-JWT fallback to
+    # reuse; default to a fresh admin client when the caller passes none.
+    supabase = client or new_supabase_admin()
     # Select only the columns this function actually uses (F-09) — the old
     # `select("*")` pulled every unsolved row's full test_cases/starter_code/
     # solution payload for the whole bucket just to read four fields off one
