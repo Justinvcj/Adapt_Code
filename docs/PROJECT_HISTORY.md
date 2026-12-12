@@ -2915,8 +2915,19 @@ whatever CPU the EC2 instance actually has (not separately verified here —
 no SSH key access to query `nproc` directly; inferred from the Java
 numbers). `PISTON_MAX_CONCURRENT` was confirmed not set as a Cloud Run env
 var (falling back to the code default of 4) via `gcloud run services
-describe`. No config change applied yet — see the owner's decision in the
-conversation this entry is drawn from for whether/how far to raise it.
+describe`.
+
+**Owner approved doubling it.** Set `PISTON_MAX_CONCURRENT=8` directly on
+the live Cloud Run service (`gcloud run services update ... --update-env-vars`,
+no code change needed — `backend/app/services/piston.py` already reads this
+from the environment), deployed as revision `adaptcode-backend-00058-n7z`,
+confirmed live via both `/health` (`piston_reachable: true`) and
+`gcloud run services describe` showing the new value. A conservative,
+data-backed bump rather than jumping straight to 16-32: Python has plenty of
+headroom there, but Java's near-saturation at concurrency 4 argued against a
+larger jump until a real production traffic pattern (a realistic mix of
+Python and Java submissions, not single-language synthetic bursts) can be
+observed and re-tested against.
 
 **F-12 (blocking I/O inside `async def` handlers)** — every Supabase/PostgREST
 call and the direct `psycopg2.connect()` calls (`submit_quota.py`,
@@ -3590,13 +3601,13 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `ab956d0` (2026-12-12, a direct load
-test of the single Piston EC2 instance over Tailscale, bypassing the
-backend's semaphore — found Python handles 128 concurrent requests with
-zero errors, throughput plateauing ~16-22 req/s, while Java is already
-near-saturated at the current concurrency limit of 4, pointing to a
-CPU-bound host rather than a Piston software limit; see "Dec 12 (Piston
-load test)" above). The prior narrated commit, `157125d` (2026-12-12, closing out
+**Last narrated commit:** (pending — see "Dec 12 (Piston load
+test)" above: a direct load test found Python handles 128 concurrent Piston
+requests with zero errors, throughput plateauing ~16-22 req/s, while Java is
+already near-saturated at concurrency 4; the owner approved doubling
+`PISTON_MAX_CONCURRENT` to 8, deployed live as revision
+`adaptcode-backend-00058-n7z`, confirmed via `/health` and
+`gcloud run services describe`). The prior narrated commit, `157125d` (2026-12-12, closing out
 nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
 — across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed and the
 orphaned `agent_params` table dropped on the owner's explicit approval; see
