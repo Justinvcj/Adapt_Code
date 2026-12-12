@@ -3590,13 +3590,13 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** (pending — see "Dec 12 (Piston load test)" above,
-not yet committed as of this footer update: a direct load test of the single
-Piston EC2 instance over Tailscale, bypassing the backend's semaphore, found
-Python handles 128 concurrent requests with zero errors — throughput plateaus
-~16-22 req/s — while Java is already near-saturated at the current
-concurrency limit of 4, pointing to a CPU-bound host rather than a Piston
-software limit). The prior narrated commit, `157125d` (2026-12-12, closing out
+**Last narrated commit:** `ab956d0` (2026-12-12, a direct load
+test of the single Piston EC2 instance over Tailscale, bypassing the
+backend's semaphore — found Python handles 128 concurrent requests with
+zero errors, throughput plateauing ~16-22 req/s, while Java is already
+near-saturated at the current concurrency limit of 4, pointing to a
+CPU-bound host rather than a Piston software limit; see "Dec 12 (Piston
+load test)" above). The prior narrated commit, `157125d` (2026-12-12, closing out
 nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
 — across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed and the
 orphaned `agent_params` table dropped on the owner's explicit approval; see
