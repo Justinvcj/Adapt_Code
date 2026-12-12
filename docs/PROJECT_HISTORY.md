@@ -2929,6 +2929,74 @@ larger jump until a real production traffic pattern (a realistic mix of
 Python and Java submissions, not single-language synthetic bursts) can be
 observed and re-tested against.
 
+### Dec 12 (Piston load test, mixed) — the single-language tests undersold the real latency cost, fixed with per-language sub-semaphores
+
+The single-language tests above answered "how much can Python alone take?"
+and "how much can Java alone take?" separately — but production traffic is a
+mix of both hitting the same host's CPU at once, which neither test could
+show. Built `backend/scripts/load_test_piston_mixed.py` (70% Python / 30%
+Java random mix per request — a reasonable assumption pending real usage
+data, not a measured fact) and re-ran the same ramp methodology
+(concurrency 4/8/16/32, 4x requests per step, stop on p95 > 6.0s — raised
+from 5.0s to account for Java's inherently higher floor in a mixed sample).
+
+| concurrency | overall p95 | Python p95 (mixed) | Java p95 (mixed) | throughput |
+|---|---|---|---|---|
+| 4 | 3.14s | 3.04s | 3.14s | 2.47 req/s |
+| 8 (then-current `PISTON_MAX_CONCURRENT`) | 3.84s | 3.19s | 3.95s | 3.38 req/s |
+| 16 | 4.90s | 2.48s | 7.86s | 5.51 req/s |
+| 32 | 7.24s (stopped) | 5.82s | 7.85s | 5.98 req/s |
+
+Zero errors at every level, same as both single-language tests — nothing
+breaks, it just gets slower. But two findings that neither prior test could
+surface on its own:
+
+1. **At `PISTON_MAX_CONCURRENT=8` (the setting just approved and deployed
+   above), mixed-traffic p95 was already ~3.8s** — markedly worse than the
+   pure-Python concurrency=8 result (p95 1.75s) and roughly on par with the
+   pure-Java concurrency=4 result (p95 4.45s) from the single-language tests.
+   A handful of concurrent Java compiles sharing the same semaphore pool as
+   Python requests dragged Python's *own* latency up too: Python's p95 at
+   concurrency 16 was 1.51s in the pure-Python test but 2.48s here, mixed
+   with Java at the same nominal concurrency level.
+2. **Throughput barely improved past concurrency 8** (3.38 → 5.51 → 5.98
+   req/s) while latency kept climbing — confirming the real constraint is
+   CPU time per Java compile on the shared host, not request-count headroom,
+   and that a single global concurrency knob can't fix it: raising the
+   number just lets more slow Java compiles pile on at once, which also
+   slows down every Python request sharing that same window.
+
+**Root cause, and the fix**: `execute_on_piston()` in
+`backend/app/services/piston.py` gated every request — regardless of
+language — on one process-wide `asyncio.Semaphore`, so Java and Python
+competed for the same slots on equal footing even though a Java compile
+costs far more CPU per slot than a Python interpreter start. Added a second,
+Java-only semaphore (`_PISTON_JAVA_SEMAPHORE`, `PISTON_JAVA_MAX_CONCURRENT`
+env var, default 2) that a Java request must acquire *before* it can even
+queue for the shared global slot — so no matter how high the global limit is
+set, Java can never occupy more than 2 of those slots at once, leaving the
+rest free for Python/JS regardless of how bursty Java traffic gets. Python
+and other languages are ungated beyond the existing global semaphore (they're
+the cheap case this change protects room for, not a thing that needed
+restricting). Verified the gating logic directly (a synchronous
+Semaphore-acquire test confirming a third concurrent Java acquire blocks once
+2 are held) before touching the real sandbox. Backend tests: 102 passed, same
+2 pre-existing unrelated failures as before this change. Deployed as Cloud Run
+revision `adaptcode-backend-00059-hmj` (confirmed via `/health`:
+`piston_reachable: true`) and live-verified end-to-end with a fresh throwaway
+QA account: Python submit of its own starter stub graded `wrong_answer`
+(3/8 — correctly evaluated, not a crash), Java submit of its own starter stub
+also graded `wrong_answer` (3/8) — both languages running their real grading
+path cleanly through the new semaphore split, no 500s, no harness-side
+`runtime_error`.
+
+`PISTON_MAX_CONCURRENT=8` itself was left as-is rather than rolled back —
+there are still zero errors at that setting, only a latency cost under a
+synthetic worst-case mix, and the real fix for that cost is the per-language
+cap above, not a smaller global number. Revisit both numbers again once real
+production traffic gives an actual Python/Java ratio to test against,
+instead of the assumed 70/30 split used here.
+
 **F-12 (blocking I/O inside `async def` handlers)** — every Supabase/PostgREST
 call and the direct `psycopg2.connect()` calls (`submit_quota.py`,
 `login_lockout.py`, `audit.py`) ran synchronously inside async route handlers,
@@ -3601,7 +3669,15 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `0956d6a` (2026-12-12, see "Dec 12
+**Last narrated commit:** PENDING (2026-12-12, see "Dec 12
+(Piston load test, mixed)" above: a mixed Python/Java load test found that
+a global concurrency cap alone undersold the real latency cost of mixing
+the two — Java compiles were dragging Python's own latency up too — fixed
+with a Java-only sub-semaphore so Java can never out-compete Python for the
+shared host's CPU regardless of the global limit; deployed live as revision
+`adaptcode-backend-00059-hmj`, live-verified end to end with a fresh QA
+account submitting both languages' starter code cleanly). The prior
+narrated commit, `0956d6a` (2026-12-12, see "Dec 12
 (Piston load test)" above: a direct load test found Python handles 128
 concurrent Piston requests with zero errors, throughput plateauing ~16-22
 req/s, while Java is already near-saturated at concurrency 4; the owner

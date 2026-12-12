@@ -96,6 +96,19 @@ _PISTON_MAX_CONCURRENT = int(os.environ.get("PISTON_MAX_CONCURRENT", "4"))
 _PISTON_QUEUE_TIMEOUT_SECONDS = float(os.environ.get("PISTON_QUEUE_TIMEOUT_SECONDS", "8"))
 _PISTON_SEMAPHORE = asyncio.Semaphore(_PISTON_MAX_CONCURRENT)
 
+# Java compiles on every single run (javac, not just the JVM startup other
+# languages pay), and the mixed-load test in docs/PROJECT_HISTORY.md "Dec 12
+# (Piston load test, mixed)" showed that a handful of concurrent Java compiles
+# drag Python's own latency up too, even though they're sharing one process-wide
+# semaphore slot pool fairly — they're not fair in CPU terms, because a compile
+# burns far more CPU per slot than an interpreter start. A second, Java-only
+# semaphore caps how many of the global slots Java can occupy at once, so a
+# burst of Java submissions can no longer crowd out Python regardless of the
+# global limit. Python/JS/etc. have no sub-cap beyond the global one — they're
+# the cheap case this is protecting room for.
+_PISTON_JAVA_MAX_CONCURRENT = int(os.environ.get("PISTON_JAVA_MAX_CONCURRENT", "2"))
+_PISTON_JAVA_SEMAPHORE = asyncio.Semaphore(_PISTON_JAVA_MAX_CONCURRENT)
+
 
 async def execute_on_piston(code: str, language: str, stdin: str = "") -> dict:
     """Execute code on Piston and return stdout, stderr, exit code.
@@ -104,40 +117,61 @@ async def execute_on_piston(code: str, language: str, stdin: str = "") -> dict:
     queues up to _PISTON_QUEUE_TIMEOUT_SECONDS instead of firing an unbounded
     number of concurrent requests at the single-instance sandbox. A caller
     that can't get a slot in time gets PistonBusyError, never a result.
+
+    Java additionally gates on its own, smaller sub-semaphore (see
+    _PISTON_JAVA_SEMAPHORE above) before taking a global slot, so it can never
+    out-compete Python/JS for the shared host's CPU no matter how many global
+    slots are free.
     """
-    try:
-        await asyncio.wait_for(_PISTON_SEMAPHORE.acquire(), timeout=_PISTON_QUEUE_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        raise PistonBusyError(
-            f"Piston sandbox busy: no slot available within {_PISTON_QUEUE_TIMEOUT_SECONDS}s"
-        )
+    is_java = LANGUAGE_MAP.get(language, LANGUAGE_MAP["python"])["language"] == "java"
+
+    java_slot_held = False
+    if is_java:
+        try:
+            await asyncio.wait_for(_PISTON_JAVA_SEMAPHORE.acquire(), timeout=_PISTON_QUEUE_TIMEOUT_SECONDS)
+            java_slot_held = True
+        except asyncio.TimeoutError:
+            raise PistonBusyError(
+                f"Piston sandbox busy (Java): no slot available within {_PISTON_QUEUE_TIMEOUT_SECONDS}s"
+            )
 
     try:
-        lang_config = LANGUAGE_MAP.get(language, LANGUAGE_MAP["python"])
+        try:
+            await asyncio.wait_for(_PISTON_SEMAPHORE.acquire(), timeout=_PISTON_QUEUE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise PistonBusyError(
+                f"Piston sandbox busy: no slot available within {_PISTON_QUEUE_TIMEOUT_SECONDS}s"
+            )
 
-        payload = {
-            "language": lang_config["language"],
-            "version": lang_config["version"],
-            "files": [{"content": code}],
-            "stdin": stdin,
-            # Our EC2 Piston instance caps run_timeout at 3000ms and compile_timeout at 10000ms.
-            # Memory limit also capped — omit to use the instance default rather than guess.
-            "run_timeout": 3000,
-            "compile_timeout": 10000,
-        }
+        try:
+            lang_config = LANGUAGE_MAP.get(language, LANGUAGE_MAP["python"])
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.post(PISTON_EXECUTE_URL, json=payload)
-            if response.status_code >= 400:
-                # Surface Piston's own error message so debugging isn't blind.
-                raise httpx.HTTPStatusError(
-                    f"Piston {response.status_code}: {response.text[:400]}",
-                    request=response.request,
-                    response=response,
-                )
-            return response.json()
+            payload = {
+                "language": lang_config["language"],
+                "version": lang_config["version"],
+                "files": [{"content": code}],
+                "stdin": stdin,
+                # Our EC2 Piston instance caps run_timeout at 3000ms and compile_timeout at 10000ms.
+                # Memory limit also capped — omit to use the instance default rather than guess.
+                "run_timeout": 3000,
+                "compile_timeout": 10000,
+            }
+
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.post(PISTON_EXECUTE_URL, json=payload)
+                if response.status_code >= 400:
+                    # Surface Piston's own error message so debugging isn't blind.
+                    raise httpx.HTTPStatusError(
+                        f"Piston {response.status_code}: {response.text[:400]}",
+                        request=response.request,
+                        response=response,
+                    )
+                return response.json()
+        finally:
+            _PISTON_SEMAPHORE.release()
     finally:
-        _PISTON_SEMAPHORE.release()
+        if java_slot_held:
+            _PISTON_JAVA_SEMAPHORE.release()
 
 def _python_harness(student_code: str, function_name: str, n_params: int) -> str:
     """Wrap student's Solution class with a stdin driver that calls their function
