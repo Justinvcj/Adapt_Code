@@ -1,6 +1,6 @@
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
-from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin
+from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin, run_db, fetch_all_rows
 from app.core.dependencies import get_current_user, CurrentUser
 from app.services.bkt import get_bkt_params
 from app.services.prerequisites import can_access_concept, PREREQUISITE_GRAPH, MASTERY_THRESHOLD
@@ -12,12 +12,21 @@ async def get_mastery(user: CurrentUser = Depends(get_current_user)) -> Dict[str
     user_id = user.user_id
     try:
         supabase = get_supabase_user(user.jwt)
-        mastery_res = supabase.table("mastery_scores").select("*").eq("student_id", user_id).execute()
+        mastery_res = await run_db(supabase.table("mastery_scores").select("*").eq("student_id", user_id).execute)
         mastery_dict = {row['concept_tag']: float(row['mastery_probability']) for row in mastery_res.data}
-        
-        events_res = supabase.table("session_events").select("concept_tag, final_verdict").eq("student_id", user_id).execute()
-        events = events_res.data
-        
+
+        # F-13: a single student's session_events grows without bound over
+        # their lifetime on the platform (every attempt, forever) — a plain
+        # .execute() silently truncates at PostgREST's 1000-row cap once a
+        # long-term student has made more than 1000 submissions, understating
+        # their own attempted/solved counts below. Page through it.
+        events = await fetch_all_rows(
+            lambda start, end: supabase.table("session_events")
+                .select("concept_tag, final_verdict")
+                .eq("student_id", user_id)
+                .range(start, end)
+        )
+
         concepts = ['basic_syntax', 'loops', 'arrays', 'strings', 'hashing', 'two_pointers', 
                     'sliding_window', 'recursion', 'backtracking', 'binary_search', 'trees', 'dynamic_programming']
         
@@ -29,7 +38,7 @@ async def get_mastery(user: CurrentUser = Depends(get_current_user)) -> Dict[str
             
             prereqs = PREREQUISITE_GRAPH.get(c, [])
             
-            bkt_params = get_bkt_params(c)
+            bkt_params = await run_db(get_bkt_params, c)
             # get_bkt_params returns (L0, p_t, p_g, p_s); index 0 is L0.
             concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
             
@@ -85,7 +94,7 @@ async def complete_onboarding(req: OnboardingRequest, user: CurrentUser = Depend
         ]
 
         if records:
-            admin.table("mastery_scores").upsert(records, on_conflict="student_id,concept_tag").execute()
+            await run_db(admin.table("mastery_scores").upsert(records, on_conflict="student_id,concept_tag").execute)
 
         return {"status": "success", "message": "Onboarding completed successfully"}
     except HTTPException:

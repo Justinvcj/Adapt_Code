@@ -1,6 +1,6 @@
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException
-from app.core.database import get_supabase_admin
+from app.core.database import get_supabase_admin, run_db
 
 router = APIRouter(prefix="/api", tags=["leaderboard"])
 
@@ -17,7 +17,7 @@ async def get_leaderboard() -> Dict[str, Any]:
         # returns user_id — display_name + rank is all this needs, and the
         # old version exposed internal user_id to any unauthenticated caller.
         supabase = get_supabase_admin()
-        res = supabase.rpc("get_leaderboard_stats").execute()
+        res = await run_db(supabase.rpc("get_leaderboard_stats").execute)
 
         leaderboard = []
         if res.data:

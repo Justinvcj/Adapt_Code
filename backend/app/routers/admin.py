@@ -1,7 +1,7 @@
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin
+from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin, run_db, fetch_all_rows
 from app.core.dependencies import get_current_user, CurrentUser, require_admin
 from app.services.audit import log_event as audit_log
 
@@ -45,9 +45,15 @@ async def get_all_users(user: CurrentUser = Depends(require_admin)) -> Dict[str,
         # new_supabase_admin() avoids the shared-singleton RLS-drift bug — the
         # cached admin client gets re-signed to the last login's identity, so a
         # subsequent service_role query silently returns only that user's rows.
+        # F-13: the users table grows with every signup, unlike the fixed
+        # problem catalogue — page through it rather than one .execute().
         supabase = new_supabase_admin()
-        users = supabase.table("users").select("user_id, email, display_name, created_at, role").execute()
-        return {"status": "success", "data": users.data or []}
+        data = await fetch_all_rows(
+            lambda start, end: supabase.table("users")
+                .select("user_id, email, display_name, created_at, role")
+                .range(start, end)
+        )
+        return {"status": "success", "data": data}
     except Exception as e:
         from app.core.logging import logger
         logger.error("operation failed", exc_info=True)
@@ -58,8 +64,10 @@ async def admin_list_problems(user: CurrentUser = Depends(require_admin)) -> Dic
     """Admin listing: every problem with its full payload (vs the public catalog
     which omits hidden test cases and solution content)."""
     try:
+        # Problems is a fixed ~473-row catalogue (well under PostgREST's
+        # 1000-row cap) — a single .execute() is safe here (F-13).
         supabase = new_supabase_admin()
-        res = supabase.table("problems").select("*").order("created_at", desc=True).execute()
+        res = await run_db(supabase.table("problems").select("*").order("created_at", desc=True).execute)
         return {"status": "success", "data": res.data or []}
     except Exception:
         from app.core.logging import logger
@@ -73,12 +81,12 @@ async def admin_create_problem(req: ProblemCreate, user: CurrentUser = Depends(r
         supabase = new_supabase_admin()
         payload = req.model_dump()
         payload["test_cases"] = [tc.model_dump() if hasattr(tc, "model_dump") else tc for tc in req.test_cases]
-        res = supabase.table("problems").insert(payload).execute()
+        res = await run_db(supabase.table("problems").insert(payload).execute)
         if not res.data:
             raise HTTPException(status_code=500, detail="Insert returned no row.")
         row = res.data[0]
-        audit_log("admin_problem_create", actor=user.user_id, target=row.get("problem_id"),
-                   metadata={"title": row.get("title"), "concept_tag": row.get("concept_tag")})
+        await run_db(audit_log, "admin_problem_create", actor=user.user_id, target=row.get("problem_id"),
+                     metadata={"title": row.get("title"), "concept_tag": row.get("concept_tag")})
         return {"status": "success", "data": row}
     except HTTPException:
         raise
@@ -97,11 +105,11 @@ async def admin_update_problem(problem_id: str, req: ProblemUpdate, user: Curren
             payload["test_cases"] = [tc.model_dump() if hasattr(tc, "model_dump") else tc for tc in req.test_cases]
         if not payload:
             raise HTTPException(status_code=400, detail="No fields to update.")
-        res = supabase.table("problems").update(payload).eq("problem_id", problem_id).execute()
+        res = await run_db(supabase.table("problems").update(payload).eq("problem_id", problem_id).execute)
         if not res.data:
             raise HTTPException(status_code=404, detail="Problem not found.")
-        audit_log("admin_problem_update", actor=user.user_id, target=problem_id,
-                   metadata={"fields_changed": sorted(payload.keys())})
+        await run_db(audit_log, "admin_problem_update", actor=user.user_id, target=problem_id,
+                     metadata={"fields_changed": sorted(payload.keys())})
         return {"status": "success", "data": res.data[0]}
     except HTTPException:
         raise
@@ -115,11 +123,11 @@ async def admin_update_problem(problem_id: str, req: ProblemUpdate, user: Curren
 async def admin_delete_problem(problem_id: str, user: CurrentUser = Depends(require_admin)) -> Dict[str, Any]:
     try:
         supabase = new_supabase_admin()
-        res = supabase.table("problems").delete().eq("problem_id", problem_id).execute()
+        res = await run_db(supabase.table("problems").delete().eq("problem_id", problem_id).execute)
         if not res.data:
             raise HTTPException(status_code=404, detail="Problem not found.")
-        audit_log("admin_problem_delete", actor=user.user_id, target=problem_id,
-                   metadata={"title": res.data[0].get("title")})
+        await run_db(audit_log, "admin_problem_delete", actor=user.user_id, target=problem_id,
+                     metadata={"title": res.data[0].get("title")})
         return {"status": "success", "deleted_id": problem_id}
     except HTTPException:
         raise
@@ -134,11 +142,15 @@ async def get_platform_stats(user: CurrentUser = Depends(require_admin)) -> Dict
     user_id = user.user_id
 
     try:
+        # count="exact" asks PostgREST for a server-side COUNT(*), which
+        # isn't subject to the 1000-row response cap (F-13 is a non-issue
+        # here — no page of actual rows is ever pulled back), just F-12's
+        # blocking-call offload.
         supabase = new_supabase_admin()
-        users = supabase.table("users").select("user_id", count="exact").execute()
-        sessions = supabase.table("sessions").select("session_id", count="exact").execute()
-        events = supabase.table("session_events").select("event_id", count="exact").execute()
-        
+        users = await run_db(supabase.table("users").select("user_id", count="exact").execute)
+        sessions = await run_db(supabase.table("sessions").select("session_id", count="exact").execute)
+        events = await run_db(supabase.table("session_events").select("event_id", count="exact").execute)
+
         return {
             "status": "success", 
             "data": {

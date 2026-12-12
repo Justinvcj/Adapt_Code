@@ -69,7 +69,7 @@ async def run_code(
     if req.language not in ("python", "java"):
         raise HTTPException(status_code=400, detail=f"Unsupported language: {req.language}")
 
-    problem_uuid = _resolve_problem_id(req.problem_id)
+    problem_uuid = await _resolve_problem_id(req.problem_id)
     problem = await get_problem(user.jwt, problem_uuid)
 
     all_cases = problem.get("test_cases") or []

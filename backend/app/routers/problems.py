@@ -6,7 +6,7 @@ import json
 import numpy as np
 
 from app.core.config import settings
-from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin
+from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin, run_db, fetch_all_rows
 from app.core.dependencies import get_current_user, CurrentUser
 from app.services.bkt import compute_effective_weight, update_mastery, get_bkt_params
 from app.services.linucb import LinUCBAgent, get_unlocked_concepts, get_weakest_unlocked, PREREQUISITE_GRAPH, MASTERY_THRESHOLD
@@ -36,14 +36,15 @@ async def start_problem(req: StartRequest, user: CurrentUser = Depends(get_curre
     # so this has to go through the service_role client. Reset the
     # server-derived attempt/compile counters (F-01) for a fresh attempt.
     admin = new_supabase_admin()
-    admin.table("active_problem_state").upsert({
+    pid = await _resolve_problem_id(req.problem_id)
+    await run_db(admin.table("active_problem_state").upsert({
         "student_id": user_id,
-        "problem_id": _resolve_problem_id(req.problem_id),
+        "problem_id": pid,
         "start_time": time.time(),
         "hint_used": False,
         "attempt_count": 0,
         "compile_error_count": 0,
-    }, on_conflict="student_id,problem_id").execute()
+    }, on_conflict="student_id,problem_id").execute)
     return {"status": "success"}
 
 class HintRevealRequest(BaseModel):
@@ -64,25 +65,25 @@ async def reveal_hint(request: Request, req: HintRevealRequest, user: CurrentUse
     a client-supplied hint_used flag.
     """
     user_id = user.user_id
-    pid = _resolve_problem_id(req.problem_id)
+    pid = await _resolve_problem_id(req.problem_id)
     admin = new_supabase_admin()
-    updated = (
+    updated = await run_db(
         admin.table("active_problem_state")
         .update({"hint_used": True})
         .eq("student_id", user_id)
         .eq("problem_id", pid)
-        .execute()
+        .execute
     )
     if not updated.data:
         # Student revealed a hint without ever calling /api/start for this
         # problem (shouldn't normally happen, but don't lose the signal).
         import time as _t
-        admin.table("active_problem_state").upsert({
+        await run_db(admin.table("active_problem_state").upsert({
             "student_id": user_id,
             "problem_id": pid,
             "start_time": _t.time(),
             "hint_used": True,
-        }, on_conflict="student_id,problem_id").execute()
+        }, on_conflict="student_id,problem_id").execute)
     return {"status": "recorded"}
 
 class SubmitRequest(BaseModel):
@@ -133,7 +134,7 @@ def _slugify(s: str) -> str:
     s = _re.sub(r"[^a-z0-9]+", "-", s)
     return s.strip("-")
 
-def _build_slug_map() -> dict:
+async def _build_slug_map() -> dict:
     """Pull every problem's (problem_id, title) once and build a slug→id map.
 
     Ordered by created_at so that if a duplicate-titled row ever reappears
@@ -143,7 +144,8 @@ def _build_slug_map() -> dict:
     """
     admin = get_supabase_admin()
     try:
-        rows = admin.table("problems").select("problem_id,title").order("created_at").execute().data or []
+        res = await run_db(admin.table("problems").select("problem_id,title").order("created_at").execute)
+        rows = res.data or []
     except Exception:
         return {}
     m: dict = {}
@@ -153,7 +155,7 @@ def _build_slug_map() -> dict:
             m[slug] = r["problem_id"]
     return m
 
-def _resolve_problem_id(problem_id_or_slug: str) -> str:
+async def _resolve_problem_id(problem_id_or_slug: str) -> str:
     """Return the DB uuid for a problem given either its uuid (passthrough)
     or its slug (lookup by slugified title, cached). Falls back to uuid5 for
     any legacy explicitly-seeded slugs the lookup misses."""
@@ -166,7 +168,7 @@ def _resolve_problem_id(problem_id_or_slug: str) -> str:
         slug = _slugify(problem_id_or_slug)
         now = _time.time()
         if now - _SLUG_CACHE["built_at"] > _SLUG_TTL or not _SLUG_CACHE["map"]:
-            _SLUG_CACHE["map"] = _build_slug_map()
+            _SLUG_CACHE["map"] = await _build_slug_map()
             _SLUG_CACHE["built_at"] = now
         hit = _SLUG_CACHE["map"].get(slug)
         if hit:
@@ -177,43 +179,43 @@ def _resolve_problem_id(problem_id_or_slug: str) -> str:
         return str(_uuid.uuid5(_uuid.NAMESPACE_DNS, f"adaptcode.problem.{slug}"))
 
 
-async def get_problem(jwt: str, problem_id: str):
-    pid = _resolve_problem_id(problem_id)
-    supabase = get_supabase_user(jwt)
-    res = supabase.table("problems").select("*").eq("problem_id", pid).execute()
+async def get_problem(jwt: str, problem_id: str, client: Optional[Any] = None):
+    pid = await _resolve_problem_id(problem_id)
+    supabase = client or get_supabase_user(jwt)
+    res = await run_db(supabase.table("problems").select("*").eq("problem_id", pid).execute)
     if not res.data:
         raise HTTPException(status_code=404, detail="Problem not found")
     return res.data[0]
 
-async def get_mastery_vector(jwt: str, user_id: str):
-    supabase = get_supabase_user(jwt)
-    res = supabase.table("mastery_scores").select("concept_tag, mastery_probability").eq("student_id", user_id).execute()
+async def get_mastery_vector(jwt: str, user_id: str, client: Optional[Any] = None):
+    supabase = client or get_supabase_user(jwt)
+    res = await run_db(supabase.table("mastery_scores").select("concept_tag, mastery_probability").eq("student_id", user_id).execute)
     return {row["concept_tag"]: float(row["mastery_probability"]) for row in res.data} if res.data else {}
 
-async def get_recent_events(jwt: str, user_id: str, limit: int = 5):
-    supabase = get_supabase_user(jwt)
-    res = supabase.table("session_events").select("*").eq("student_id", user_id).order("timestamp", desc=True).limit(limit).execute()
+async def get_recent_events(jwt: str, user_id: str, limit: int = 5, client: Optional[Any] = None):
+    supabase = client or get_supabase_user(jwt)
+    res = await run_db(supabase.table("session_events").select("*").eq("student_id", user_id).order("timestamp", desc=True).limit(limit).execute)
     return res.data or []
 
-async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str):
-    supabase = get_supabase_user(jwt)
+async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty: str, client: Optional[Any] = None):
+    supabase = client or get_supabase_user(jwt)
     # Find all problems matching concept and difficulty
-    prob_res = supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", difficulty).execute()
+    prob_res = await run_db(supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", difficulty).execute)
     problems = prob_res.data or []
-    
+
     if not problems:
         # Fallback to any difficulty for this concept
-        prob_res = supabase.table("problems").select("*").eq("concept_tag", concept).execute()
+        prob_res = await run_db(supabase.table("problems").select("*").eq("concept_tag", concept).execute)
         problems = prob_res.data or []
         if not problems:
             # Absolute fallback
-            prob_res = supabase.table("problems").select("*").limit(1).execute()
+            prob_res = await run_db(supabase.table("problems").select("*").limit(1).execute)
             problems = prob_res.data or []
             if not problems:
                 return {}
-    
+
     # Try to find one not solved by user
-    solved_res = supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute()
+    solved_res = await run_db(supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute)
     solved_ids = {row["problem_id"] for row in (solved_res.data or [])}
     
     unsolved = [p for p in problems if str(p["problem_id"]) not in solved_ids]
@@ -226,7 +228,7 @@ async def get_unsolved_problem(jwt: str, user_id: str, concept: str, difficulty:
         "difficulty": selected["difficulty_level"]
     }
 
-async def select_next_problem(jwt: str, action: str, current_concept: str, current_difficulty: str, mastery_vector: dict, user_id: str):
+async def select_next_problem(jwt: str, action: str, current_concept: str, current_difficulty: str, mastery_vector: dict, user_id: str, client: Optional[Any] = None):
     difficulty_order = ["easy", "medium", "hard"]
     try:
         current_idx = difficulty_order.index(current_difficulty)
@@ -255,7 +257,7 @@ async def select_next_problem(jwt: str, action: str, current_concept: str, curre
     if target_concept not in unlocked:
         target_concept = get_weakest_unlocked(mastery_vector)
         
-    selected = await get_unsolved_problem(jwt, user_id, target_concept, target_difficulty)
+    selected = await get_unsolved_problem(jwt, user_id, target_concept, target_difficulty, client=client)
     if action == "hint_augmented" and selected:
         selected["hint_pre_expanded"] = True
     return selected
@@ -279,8 +281,10 @@ async def submit_code(
     if req.language not in ("python", "java"):
         raise HTTPException(status_code=400, detail=f"Unsupported language: {req.language}")
 
-    # Enforce daily submit quota (Requirement R2)
-    quota = check_submit_quota(user_id)
+    # Enforce daily submit quota (Requirement R2). check_submit_quota() can
+    # take the psycopg2 direct-Postgres path (F-12: a real blocking socket
+    # call), so it always goes through run_db(), never inline on the loop.
+    quota = await run_db(check_submit_quota, user_id)
     if not quota.allowed:
         raise HTTPException(
             status_code=429,
@@ -293,8 +297,11 @@ async def submit_code(
 
     # Frontend may send a slug ("two-sum"); every downstream column is uuid-typed,
     # so normalize once at the top and reuse everywhere.
-    problem_uuid = _resolve_problem_id(req.problem_id)
+    problem_uuid = await _resolve_problem_id(req.problem_id)
     req.problem_id = problem_uuid
+    # F-12: one user-JWT client built once per request and threaded through
+    # get_problem/get_mastery_vector/get_recent_events below, instead of each
+    # helper constructing (and auth'ing) its own client for the same jwt.
     supabase = get_supabase_user(user_jwt)
     # F-03/F-04: every write below this point goes through the service_role
     # client, never the user-JWT one — authenticated no longer has
@@ -304,9 +311,9 @@ async def submit_code(
     # this doesn't drift off service_role if something earlier in the
     # process signed a user in on the shared client.
     admin = new_supabase_admin()
-    problem = await get_problem(user_jwt, problem_uuid)
-    user_mastery = await get_mastery_vector(user_jwt, user_id)
-    recent_events = await get_recent_events(user_jwt, user_id, limit=5)
+    problem = await get_problem(user_jwt, problem_uuid, client=supabase)
+    user_mastery = await get_mastery_vector(user_jwt, user_id, client=supabase)
+    recent_events = await get_recent_events(user_jwt, user_id, limit=5, client=supabase)
 
     # F-01/F-02: derive attempt_count / compile_error_count / hint_used
     # server-side from active_problem_state instead of trusting
@@ -315,11 +322,11 @@ async def submit_code(
     # at their pydantic defaults), and even if it did, a client-supplied
     # value is trivially gameable (always send attempt_count=1).
     import time
-    aps_res = (
+    aps_res = await run_db(
         admin.table("active_problem_state")
         .select("start_time, hint_used, attempt_count, compile_error_count")
         .eq("student_id", user_id).eq("problem_id", req.problem_id)
-        .execute()
+        .execute
     )
     aps_row = aps_res.data[0] if aps_res.data else None
 
@@ -354,10 +361,10 @@ async def submit_code(
     # zeroed.
     already_solved = False
     if execution["verdict"] == "accepted":
-        prior_accepted = (
+        prior_accepted = await run_db(
             supabase.table("session_events").select("event_id")
             .eq("student_id", user_id).eq("problem_id", req.problem_id)
-            .eq("final_verdict", "Accepted").limit(1).execute()
+            .eq("final_verdict", "Accepted").limit(1).execute
         )
         already_solved = bool(prior_accepted.data)
 
@@ -379,7 +386,7 @@ async def submit_code(
     # see update_mastery()'s docstring). `w` itself still reports 0.0 in the
     # API response/effective_weight so clients can see no evidence was fed.
     concept = problem["concept_tag"]
-    bkt_params = get_bkt_params(concept)
+    bkt_params = await run_db(get_bkt_params, concept)
     concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
     old_mastery = user_mastery.get(concept, concept_L0)
     new_mastery = update_mastery(old_mastery, None if already_solved else w, concept)
@@ -389,16 +396,16 @@ async def submit_code(
     # row once the problem is solved/abandoned so a future re-attempt starts
     # fresh evidence-wise.
     if execution["verdict"] == "accepted":
-        admin.table("active_problem_state").delete().eq("student_id", user_id).eq("problem_id", req.problem_id).execute()
+        await run_db(admin.table("active_problem_state").delete().eq("student_id", user_id).eq("problem_id", req.problem_id).execute)
     else:
-        admin.table("active_problem_state").upsert({
+        await run_db(admin.table("active_problem_state").upsert({
             "student_id": user_id,
             "problem_id": req.problem_id,
             "start_time": aps_row["start_time"] if aps_row else time.time(),
             "hint_used": hint_used_server,
             "attempt_count": attempt_count_server,
             "compile_error_count": compile_error_count_server,
-        }, on_conflict="student_id,problem_id").execute()
+        }, on_conflict="student_id,problem_id").execute)
 
     # 5. Atomically record mastery + session + session_events (F-11): one
     # Postgres function call instead of four separate round trips, so a
@@ -415,7 +422,7 @@ async def submit_code(
     }
     mapped_verdict = VERDICT_MAP.get(execution["verdict"], "Abandoned")
 
-    rpc_res = admin.rpc("record_submission", {
+    rpc_res = await run_db(admin.rpc("record_submission", {
         "p_student_id": user_id,
         "p_concept_tag": concept,
         "p_mastery_probability": new_mastery,
@@ -428,7 +435,7 @@ async def submit_code(
         "p_final_verdict": mapped_verdict,
         "p_reward_signal": w,
         "p_abandoned": False,
-    }).execute()
+    }).execute)
     rpc_row = rpc_res.data[0] if rpc_res.data else {}
     event_id = rpc_row.get("event_id")
 
@@ -443,7 +450,7 @@ async def submit_code(
         else:
             break
 
-    claimed = claim_bandit_decision(admin, user_id, req.problem_id)
+    claimed = await run_db(claim_bandit_decision, admin, user_id, req.problem_id)
     if claimed:
         prior_action_idx = int(claimed["action_idx"])
         prior_context = np.array(claimed["context"], dtype=float)
@@ -466,14 +473,14 @@ async def submit_code(
                 {str(k): v.tolist() for k, v in a.b.items()},
             )
 
-        update_agent_state_atomic(admin, user_id, _mutate)
+        await run_db(update_agent_state_atomic, admin, user_id, _mutate)
     # else: no pending decision for this problem (direct navigation, or a
     # concurrent duplicate submit already claimed it) — skip bandit
     # training for this submission; grading/mastery above are unaffected.
 
     # Pick (and log) the decision that will route the student to their next
     # problem, using this student's current (possibly just-updated) state.
-    agent_res = admin.table("agent_state").select("*").eq("student_id", user_id).execute()
+    agent_res = await run_db(admin.table("agent_state").select("*").eq("student_id", user_id).execute)
     agent = LinUCBAgent(d=16, alpha=1.0)
     agent.load_state(agent_res.data[0] if agent_res.data else {})
 
@@ -493,12 +500,13 @@ async def submit_code(
         current_difficulty=problem.get("difficulty_level", "medium"),
         mastery_vector=user_mastery,
         user_id=user_id,
+        client=supabase,
     )
     if next_prob and next_prob.get("id"):
         # Log the decision that produced next_prob so that when the student
         # submits IT, the reward for that outcome gets attributed to
         # action_idx/x exactly as they are right now — not recomputed later.
-        log_bandit_decision(admin, user_id, next_prob["id"], action_idx, x)
+        await run_db(log_bandit_decision, admin, user_id, next_prob["id"], action_idx, x)
 
     # 7. Explanation
     explanation_status = "not_needed"
@@ -529,13 +537,15 @@ async def submit_code(
 @router.post("/abandon")
 async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_current_user)):
     user_id = user.user_id
-    req.problem_id = _resolve_problem_id(req.problem_id)
+    req.problem_id = await _resolve_problem_id(req.problem_id)
     # F-03/F-04: mastery_scores/session_events/active_problem_state writes —
     # service_role only, same reasoning as submit_code above.
     admin = new_supabase_admin()
-    problem = await get_problem(user.jwt, req.problem_id)
+    # F-12: one user-JWT client, reused by both helper calls below.
+    supabase = get_supabase_user(user.jwt)
+    problem = await get_problem(user.jwt, req.problem_id, client=supabase)
     concept = problem["concept_tag"]
-    user_mastery = await get_mastery_vector(user.jwt, user_id)
+    user_mastery = await get_mastery_vector(user.jwt, user_id, client=supabase)
 
     # F-01/F-02 (closed here 2026-12-10 — flagged as a known gap when the
     # submit_code() path was fixed): derive these server-side from
@@ -547,11 +557,11 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     # anything that later reads session_events (analytics, a future model
     # fit) — it shouldn't be whatever number the client felt like sending.
     import time
-    aps_res = (
+    aps_res = await run_db(
         admin.table("active_problem_state")
         .select("start_time, hint_used, attempt_count, compile_error_count")
         .eq("student_id", user_id).eq("problem_id", req.problem_id)
-        .execute()
+        .execute
     )
     aps_row = aps_res.data[0] if aps_res.data else None
 
@@ -565,7 +575,7 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     compile_error_count_server = aps_row.get("compile_error_count", 0) if aps_row else 0
     hint_used_server = bool(aps_row.get("hint_used")) if aps_row else False
 
-    bkt_params = get_bkt_params(concept)
+    bkt_params = await run_db(get_bkt_params, concept)
     concept_L0 = bkt_params[0] if isinstance(bkt_params, tuple) else bkt_params.get("L0", 0.3)
     old_mastery = user_mastery.get(concept, concept_L0)
     # Abandoning is not evidence of an incorrect answer — None is a true
@@ -573,7 +583,7 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     # mastery as if this were a submitted wrong answer.
     new_mastery = update_mastery(old_mastery, None, concept)
 
-    admin.rpc("record_submission", {
+    await run_db(admin.rpc("record_submission", {
         "p_student_id": user_id,
         "p_concept_tag": concept,
         "p_mastery_probability": new_mastery,
@@ -586,9 +596,9 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
         "p_final_verdict": "Abandoned",
         "p_reward_signal": 0.0,
         "p_abandoned": True,
-    }).execute()
+    }).execute)
 
-    admin.table("active_problem_state").delete().eq("student_id", user_id).eq("problem_id", req.problem_id).execute()
+    await run_db(admin.table("active_problem_state").delete().eq("student_id", user_id).eq("problem_id", req.problem_id).execute)
 
     return {"status": "recorded"}
 
@@ -607,7 +617,7 @@ async def get_explanation_status(event_id: str, user: CurrentUser = Depends(get_
         # the real-but-not-yet-written-row case below.
         return {"status": "pending"}
     supabase = get_supabase_user(user.jwt)
-    res = supabase.table("explanations").select("*").eq("session_event_id", event_id).execute()
+    res = await run_db(supabase.table("explanations").select("*").eq("session_event_id", event_id).execute)
     if not res.data:
         return {"status": "pending"}
     
@@ -633,7 +643,7 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
     # submit_code (new_supabase_admin(), not the shared singleton, so this
     # can't drift off service_role on a login elsewhere in the process).
     admin = new_supabase_admin()
-    res = admin.table("agent_state").select("*").eq("student_id", user_id).execute()
+    res = await run_db(admin.table("agent_state").select("*").eq("student_id", user_id).execute)
     db_row = res.data[0] if res.data else {}
     agent.load_state(db_row)
 
@@ -654,7 +664,7 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
         # F-06/F-08: log this decision too, so a submission for the problem
         # this returns still gets correct reward attribution even if the
         # student reached it via GET /api/next-problem rather than /api/submit.
-        log_bandit_decision(admin, user_id, next_problem["id"], action, x)
+        await run_db(log_bandit_decision, admin, user_id, next_problem["id"], action, x)
     return next_problem
 
 def _strip_answer_fields(problem: dict) -> dict:
@@ -678,7 +688,7 @@ async def run_diagnostic(user: CurrentUser = Depends(get_current_user)):
     supabase = get_supabase_user(user.jwt)
 
     for concept in diagnostic_concepts:
-        res = supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", "easy").limit(2).execute()
+        res = await run_db(supabase.table("problems").select("*").eq("concept_tag", concept).eq("difficulty_level", "easy").limit(2).execute)
         if res.data:
             problems.extend(_strip_answer_fields(p) for p in res.data)
 
@@ -686,17 +696,28 @@ async def run_diagnostic(user: CurrentUser = Depends(get_current_user)):
 @router.get("/problems")
 async def get_all_problems():
     # Problems are public catalogue data — admin client, no per-user JWT needed.
+    # The problems table itself is a fixed ~473-row catalogue (well under
+    # PostgREST's 1000-row cap), so a single .execute() is fine here.
     supabase = get_supabase_admin()
-    res = supabase.table("problems").select("problem_id, title, difficulty_level, concept_tag").execute()
+    res = await run_db(supabase.table("problems").select("problem_id, title, difficulty_level, concept_tag").execute)
 
     # Pull aggregate acceptance alongside the catalogue so the frontend can
     # render real stats instead of a fake hash-derived number. Count DISTINCT
     # students per (problem, outcome) so a single student grinding 50 attempts
     # on one problem doesn't dominate the acceptance ratio for everyone.
-    events_res = supabase.table("session_events").select("problem_id, student_id, final_verdict").execute()
+    #
+    # F-13: unlike problems, session_events is global and append-only across
+    # every student's every submission — it already silently truncated past
+    # PostgREST's 1000-row cap once real usage grew past a few dozen
+    # submissions, understating acceptance for everyone. Page through it.
+    events_data = await fetch_all_rows(
+        lambda start, end: supabase.table("session_events")
+            .select("problem_id, student_id, final_verdict")
+            .range(start, end)
+    )
     attempts: dict[str, set] = {}
     accepted: dict[str, set] = {}
-    for e in (events_res.data or []):
+    for e in events_data:
         pid = e.get("problem_id")
         sid = e.get("student_id")
         if not pid or not sid:
@@ -739,9 +760,9 @@ async def get_single_problem(problem_id: str, user: CurrentUser = Depends(get_cu
     stdin→stdout lookup and bypass the grader. Only visible example cases
     (used to describe the problem) are returned.
     """
-    pid = _resolve_problem_id(problem_id)
+    pid = await _resolve_problem_id(problem_id)
     supabase = get_supabase_admin()
-    res = supabase.table("problems").select("*").eq("problem_id", pid).execute()
+    res = await run_db(supabase.table("problems").select("*").eq("problem_id", pid).execute)
     if not res.data:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem = _strip_answer_fields(res.data[0])

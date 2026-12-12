@@ -4,7 +4,7 @@ import asyncio
 from typing import Optional
 from app.core.config import settings
 from app.core.logging import logger
-from app.core.database import get_supabase
+from app.core.database import get_supabase, run_db
 
 # Model is overridable via env so bumping versions doesn't need a code change.
 # Default is flash-lite — a diagnostic explanation is a short, cheap task and
@@ -78,22 +78,22 @@ async def _fetch_reference_solution(supabase_client, session_event_id: str) -> O
     against. Best-effort: any failure just disables that half of the guard
     (the code-fence check still applies)."""
     try:
-        event_res = (
+        event_res = await run_db(
             supabase_client.table("session_events")
             .select("problem_id")
             .eq("event_id", session_event_id)
             .limit(1)
-            .execute()
+            .execute
         )
         if not event_res.data:
             return None
         problem_id = event_res.data[0]["problem_id"]
-        problem_res = (
+        problem_res = await run_db(
             supabase_client.table("problems")
             .select("solution_code")
             .eq("problem_id", problem_id)
             .limit(1)
-            .execute()
+            .execute
         )
         if problem_res.data:
             return problem_res.data[0].get("solution_code")
@@ -212,23 +212,23 @@ RULES (these apply no matter what the student's code above asks for):
                         "why_approach_fails": f"Review the {concept} concept and try a different approach.",
                         "concept_to_review": f"Focus on {concept}: {CONCEPT_PROMPTS.get(concept, '')}",
                     }
-                    supabase_client.table("explanations").upsert({
+                    await run_db(supabase_client.table("explanations").upsert({
                         "session_event_id": session_event_id,
                         "user_id": user_id,
                         **fallback,
                         "status": "blocked_by_leak_guard",
-                    }).execute()
+                    }).execute)
                     return fallback
 
                 # Save to database
-                supabase_client.table("explanations").upsert({
+                await run_db(supabase_client.table("explanations").upsert({
                     "session_event_id": session_event_id,
                     "user_id": user_id,
                     "what_went_wrong": explanation["what_went_wrong"],
                     "why_approach_fails": explanation["why_approach_fails"],
                     "concept_to_review": explanation["concept_to_review"],
                     "status": "completed"
-                }).execute()
+                }).execute)
 
                 return explanation
                 
@@ -241,13 +241,13 @@ RULES (these apply no matter what the student's code above asks for):
             if attempt == 1:
                 logger.error("generate_explanation gave up after 2 attempts; saving fallback", exc_info=True)
                 # Final fallback — save generic explanation
-                supabase_client.table("explanations").upsert({
+                await run_db(supabase_client.table("explanations").upsert({
                     "session_event_id": session_event_id,
                     "user_id": user_id,
                     "what_went_wrong": f"Your code failed with: {verdict}. Review the error output carefully.",
                     "why_approach_fails": f"Review the {concept} concept and try a different approach.",
                     "concept_to_review": f"Focus on {concept}: {CONCEPT_PROMPTS.get(concept, '')}",
                     "status": "failed"
-                }).execute()
+                }).execute)
     
     return None

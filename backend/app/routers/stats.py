@@ -1,7 +1,7 @@
 from typing import Dict, Any, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends
-from app.core.database import get_supabase_admin, get_supabase_user
+from app.core.database import get_supabase_admin, get_supabase_user, run_db, fetch_all_rows
 from app.core.dependencies import get_current_user, CurrentUser
 
 router = APIRouter(prefix="/api", tags=["stats"])
@@ -38,19 +38,31 @@ async def get_stats(user: CurrentUser = Depends(get_current_user)) -> Dict[str, 
     try:
         # Total Solved
         supabase = get_supabase_user(user.jwt)
-        solved_res = supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute()
+        # F-13: total_solved is deduped against every distinct problem_id this
+        # student has ever been Accepted on — bounded by the catalog size
+        # (~473), safe at a single .execute().
+        solved_res = await run_db(supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute)
         total_solved = len(set(e["problem_id"] for e in solved_res.data)) if solved_res.data else 0
-        
+
         # Total Sessions
-        sessions_res = supabase.table("sessions").select("session_id").eq("student_id", user_id).execute()
+        sessions_res = await run_db(supabase.table("sessions").select("session_id").eq("student_id", user_id).execute)
         total_sessions = len(sessions_res.data) if sessions_res.data else 0
-        
-        # Streaks
-        events_res = supabase.table("session_events").select("timestamp").eq("student_id", user_id).order("timestamp", desc=True).execute()
-        streak = _compute_streak(events_res.data or [])
-        
+
+        # Streaks — F-13: unlike solved_res above, this reads every attempt
+        # (not deduped by problem), which grows without bound over a
+        # long-term student's lifetime and can plausibly exceed PostgREST's
+        # 1000-row cap. Page through it.
+        events_data = await fetch_all_rows(
+            lambda start, end: supabase.table("session_events")
+                .select("timestamp")
+                .eq("student_id", user_id)
+                .order("timestamp", desc=True)
+                .range(start, end)
+        )
+        streak = _compute_streak(events_data)
+
         # Mastery aggregates
-        mastery_res = supabase.table("mastery_scores").select("concept_tag, mastery_probability").eq("student_id", user_id).execute()
+        mastery_res = await run_db(supabase.table("mastery_scores").select("concept_tag, mastery_probability").eq("student_id", user_id).execute)
         strongest = None
         weakest = None
         avg = 0.0
@@ -85,12 +97,18 @@ async def get_heatmap(user: CurrentUser = Depends(get_current_user)) -> Dict[str
     user_id = user.user_id
     try:
         supabase = get_supabase_user(user.jwt)
-        events_res = supabase.table("session_events").select("timestamp").eq("student_id", user_id).execute()
+        # F-13: same unbounded-per-student growth as get_stats()'s streak
+        # query above — page through it rather than a single .execute().
+        events_data = await fetch_all_rows(
+            lambda start, end: supabase.table("session_events")
+                .select("timestamp")
+                .eq("student_id", user_id)
+                .range(start, end)
+        )
         counts = {}
-        if events_res.data:
-            for e in events_res.data:
-                date_str = e['timestamp'][:10]
-                counts[date_str] = counts.get(date_str, 0) + 1
+        for e in events_data:
+            date_str = e['timestamp'][:10]
+            counts[date_str] = counts.get(date_str, 0) + 1
                 
         # Format as list of {date, count} for frontend
         data = [{"date": k, "count": v} for k, v in counts.items()]
@@ -106,11 +124,11 @@ async def get_badges(user: CurrentUser = Depends(get_current_user)) -> Dict[str,
     try:
         badges = []
         
-        # Total Solved
+        # Total Solved — bounded by catalog size (~473), same as get_stats().
         supabase = get_supabase_user(user.jwt)
-        solved_res = supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute()
+        solved_res = await run_db(supabase.table("session_events").select("problem_id").eq("student_id", user_id).eq("final_verdict", "Accepted").execute)
         unique_solved = len(set(e["problem_id"] for e in solved_res.data)) if solved_res.data else 0
-        
+
         if unique_solved >= 1:
             badges.append({"id": "first_blood", "name": "First Blood", "description": "Solved your first problem.", "icon": "Star"})
         if unique_solved >= 10:
@@ -119,16 +137,22 @@ async def get_badges(user: CurrentUser = Depends(get_current_user)) -> Dict[str,
             badges.append({"id": "seasoned_dev", "name": "Seasoned Developer", "description": "Solved 50 problems.", "icon": "Trophy"})
             
         # Mastery based badges
-        mastery_res = supabase.table("mastery_scores").select("concept_tag, mastery_probability").eq("student_id", user_id).execute()
+        mastery_res = await run_db(supabase.table("mastery_scores").select("concept_tag, mastery_probability").eq("student_id", user_id).execute)
         if mastery_res.data:
             mastered_concepts = [m["concept_tag"] for m in mastery_res.data if float(m["mastery_probability"]) > 0.85]
             for concept in mastered_concepts:
                 name = concept.replace("_", " ").title()
                 badges.append({"id": f"master_{concept}", "name": f"{name} Master", "description": f"Achieved >85% mastery in {name}.", "icon": "CheckBadge"})
-                
-        # Streak badges
-        events_res = supabase.table("session_events").select("timestamp").eq("student_id", user_id).order("timestamp", desc=True).execute()
-        streak = _compute_streak(events_res.data or [])
+
+        # Streak badges — same unbounded-growth pagination as get_stats().
+        events_data = await fetch_all_rows(
+            lambda start, end: supabase.table("session_events")
+                .select("timestamp")
+                .eq("student_id", user_id)
+                .order("timestamp", desc=True)
+                .range(start, end)
+        )
+        streak = _compute_streak(events_data)
         
         if streak >= 3:
             badges.append({"id": "streak_3", "name": "On Fire", "description": "3-day streak.", "icon": "Flame"})

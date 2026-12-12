@@ -6,7 +6,7 @@ import uuid
 import secrets
 import hmac
 from app.core.config import settings
-from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin
+from app.core.database import get_supabase_admin, get_supabase_user, new_supabase_admin, run_db, fetch_all_rows
 from app.services.audit import log_event as audit_log
 from app.models.schemas import RegisterRequest, LoginRequest
 from app.core.dependencies import get_current_user, CurrentUser, _verify_supabase_jwt
@@ -153,7 +153,7 @@ async def register(request: Request, req: RegisterRequest) -> Dict[str, Any]:
         # return zero rows for any user OTHER than whoever signed up/in most
         # recently on that instance, forcing random "Account no longer
         # exists" 401s on totally unrelated users.
-        res = new_supabase_admin().auth.sign_up({
+        res = await run_db(new_supabase_admin().auth.sign_up, {
             "email": req.email,
             "password": req.password
         })
@@ -171,11 +171,11 @@ async def register(request: Request, req: RegisterRequest) -> Dict[str, Any]:
             admin = new_supabase_admin()
             rpc_ok = False
             try:
-                admin.rpc("register_user", {
+                await run_db(admin.rpc("register_user", {
                     "p_email": req.email,
                     "p_display_name": req.display_name,
                     "p_auth_uid": user_id
-                }).execute()
+                }).execute)
                 rpc_ok = True
             except Exception:
                 logger.error("register_user RPC failed; falling back to users upsert", exc_info=True)
@@ -184,13 +184,13 @@ async def register(request: Request, req: RegisterRequest) -> Dict[str, Any]:
                     # The `users` table has no hashed_password column anymore
                     # (dropped by migration 004_drop_hashed_password) — Supabase
                     # Auth owns the real password now.
-                    admin.table("users").upsert({
+                    await run_db(admin.table("users").upsert({
                         "user_id": user_id,
                         "email": req.email,
                         "display_name": req.display_name or "User",
                         "role": "student",
                         "is_pro": False,
-                    }, on_conflict="user_id").execute()
+                    }, on_conflict="user_id").execute)
                 except Exception:
                     logger.error("users upsert fallback also failed", exc_info=True)
                 
@@ -207,8 +207,10 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
     normalized_email = req.email.strip().lower()
     request.state.login_email = normalized_email
 
-    # Pre-auth lockout check (Requirement R1)
-    lockout = check_login_lockout(normalized_email)
+    # Pre-auth lockout check (Requirement R1). check_login_lockout() can take
+    # the psycopg2 direct-Postgres path (F-12: a real blocking socket call),
+    # so it always goes through run_db(), never inline on the event loop.
+    lockout = await run_db(check_login_lockout, normalized_email)
     if lockout and lockout.get("is_locked"):
         raise HTTPException(
             status_code=429,
@@ -223,7 +225,7 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
         # above. Signing in on the shared get_supabase_admin() singleton would
         # swap its identity to this user for every other request on this
         # Cloud Run instance until the next login/register overwrites it.
-        res = new_supabase_admin().auth.sign_in_with_password({"email": req.email, "password": req.password})
+        res = await run_db(new_supabase_admin().auth.sign_in_with_password, {"email": req.email, "password": req.password})
         if not getattr(res, "session", None) or not getattr(res, "user", None):
             auth_failed = True
     except Exception:
@@ -231,11 +233,11 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
         auth_failed = True
 
     if auth_failed:
-        record_failed_login(normalized_email)
+        await run_db(record_failed_login, normalized_email)
         raise GENERIC_LOGIN_ERROR
 
     # Clear lockout record on successful login
-    clear_login_lockout(normalized_email)
+    await run_db(clear_login_lockout, normalized_email)
 
     user_id = res.user.id
     access_token = res.session.access_token
@@ -244,7 +246,7 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
     display_name = "User"
     is_pro = False
     try:
-        user_record = new_supabase_admin().table("users").select("display_name, is_pro").eq("user_id", user_id).execute()
+        user_record = await run_db(new_supabase_admin().table("users").select("display_name, is_pro").eq("user_id", user_id).execute)
         if user_record.data:
             display_name = user_record.data[0].get("display_name") or "User"
             is_pro = bool(user_record.data[0].get("is_pro", False))
@@ -252,7 +254,7 @@ async def login(request: Request, req: LoginRequest, response: Response) -> Any:
         logger.error("users lookup failed", exc_info=True)
 
     # 3) best-effort audit via direct Postgres (bypasses PostgREST role drift)
-    audit_log("login_success", actor=user_id)
+    await run_db(audit_log, "login_success", actor=user_id)
 
     # 4) issue the session cookie (+ the CSRF cookie/token pair, F-17)
     csrf_token = _new_csrf_token()
@@ -300,7 +302,7 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
     display_name = "User"
     email: str | None = None
     try:
-        auth_user = get_supabase_admin().auth.admin.get_user_by_id(user_id)
+        auth_user = await run_db(get_supabase_admin().auth.admin.get_user_by_id, user_id)
         u = getattr(auth_user, "user", None)
         if u:
             email = getattr(u, "email", None)
@@ -324,13 +326,13 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
         # `authenticated` from an earlier sign_up()/sign_in() call in this
         # process (see the register() handler's fix above).
         supabase = new_supabase_admin()
-        upserted = supabase.table("users").upsert({
+        upserted = await run_db(supabase.table("users").upsert({
             "user_id": user_id,
             "email": email,
             "display_name": display_name,
             "role": "student",
             "is_pro": False,
-        }, on_conflict="user_id").execute()
+        }, on_conflict="user_id").execute)
         if upserted.data:
             row = upserted.data[0]
             display_name = row.get("display_name") or display_name
@@ -338,7 +340,7 @@ async def supabase_oauth_callback(request: Request, req: SupabaseCallbackRequest
     except Exception:
         logger.error("users upsert failed in supabase-callback", exc_info=True)
 
-    audit_log("oauth_login", actor=user_id)
+    await run_db(audit_log, "oauth_login", actor=user_id)
 
     csrf_token = _new_csrf_token()
     json_resp = JSONResponse({
@@ -378,7 +380,7 @@ async def refresh_session(request: Request) -> Any:
 
     try:
         # Fresh, session-less client — same reasoning as register()/login().
-        res = new_supabase_admin().auth.refresh_session(refresh_token)
+        res = await run_db(new_supabase_admin().auth.refresh_session, refresh_token)
         if not getattr(res, "session", None) or not getattr(res, "user", None):
             raise ValueError("refresh_session returned no session")
     except Exception:
@@ -404,8 +406,8 @@ async def logout(response: Response, user: CurrentUser = Depends(get_current_use
         # Same reason as register()/login(): never sign in/out on the shared
         # get_supabase_admin() singleton — it would swap its identity for
         # every other request on this instance.
-        new_supabase_admin().auth.sign_out(user.jwt)
-        audit_log("logout", actor=user.user_id)
+        await run_db(new_supabase_admin().auth.sign_out, user.jwt)
+        await run_db(audit_log, "logout", actor=user.user_id)
     except Exception as e:
         pass
     resp = JSONResponse({"status": "success"})
@@ -440,7 +442,7 @@ async def get_me(request: Request, response: Response, user: CurrentUser = Depen
     # claims so the frontend still has a signed-in user to render against.
     try:
         supabase = get_supabase_admin()
-        res = supabase.table("users").select("user_id, email, display_name, role, is_pro, leaderboard_opt_in, created_at").eq("user_id", user.user_id).execute()
+        res = await run_db(supabase.table("users").select("user_id, email, display_name, role, is_pro, leaderboard_opt_in, created_at").eq("user_id", user.user_id).execute)
         if res.data:
             return {"status": "success", "user": res.data[0], "csrf_token": csrf_token}
     except Exception:
@@ -448,7 +450,7 @@ async def get_me(request: Request, response: Response, user: CurrentUser = Depen
 
     # Fallback — pull what we can from the Supabase auth user record.
     try:
-        auth_user = get_supabase_admin().auth.admin.get_user_by_id(user.user_id)
+        auth_user = await run_db(get_supabase_admin().auth.admin.get_user_by_id, user.user_id)
         u = auth_user.user if auth_user else None
         return {"status": "success", "csrf_token": csrf_token, "user": {
             "user_id": user.user_id,
@@ -478,7 +480,7 @@ async def update_preferences(req: PreferencesRequest, user: CurrentUser = Depend
     unauthenticated /api/leaderboard endpoint."""
     admin = get_supabase_admin()
     try:
-        admin.table("users").update({"leaderboard_opt_in": req.leaderboard_opt_in}).eq("user_id", user.user_id).execute()
+        await run_db(admin.table("users").update({"leaderboard_opt_in": req.leaderboard_opt_in}).eq("user_id", user.user_id).execute)
     except Exception:
         logger.error("update_preferences failed", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not update preferences.")
@@ -512,16 +514,26 @@ async def export_account(user: CurrentUser = Depends(get_current_user)) -> Dict[
     errors: Dict[str, str] = {}
     for key, table, col in plan:
         try:
-            q = admin.table(table).select("*").eq(col, uid)
-            # session_events uses `timestamp` (not `created_at`) per schema.sql.
             if table == "session_events":
-                q = q.order("timestamp", desc=True)
-            data[key] = q.execute().data or []
+                # F-13: a long-term student's full attempt history can
+                # plausibly exceed PostgREST's 1000-row cap — a GDPR export
+                # that silently drops rows past that point isn't a complete
+                # export. Page through it instead of one .execute().
+                data[key] = await fetch_all_rows(
+                    lambda start, end, _col=col, _uid=uid: admin.table(table)
+                        .select("*")
+                        .eq(_col, _uid)
+                        .order("timestamp", desc=True)
+                        .range(start, end)
+                )
+            else:
+                q = admin.table(table).select("*").eq(col, uid)
+                data[key] = (await run_db(q.execute)).data or []
         except Exception as e:
             logger.warning("export_account: %s failed (%s): %s", table, col, e)
             data[key] = []
             errors[key] = type(e).__name__
-    audit_log("account_export", actor=uid)
+    await run_db(audit_log, "account_export", actor=uid)
     return {
         "status": "success",
         "exported_at": __import__("datetime").datetime.utcnow().isoformat() + "Z",
@@ -551,7 +563,7 @@ async def delete_account(response: Response, user: CurrentUser = Depends(get_cur
         "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
         "Prefer": "return=minimal",
     }
-    try:
+    def _delete_rows() -> None:
         with httpx.Client(timeout=10.0) as client:
             # Children first (users has FK references pointing at it). Each
             # delete is best-effort: a missing table or zero rows is fine.
@@ -567,8 +579,11 @@ async def delete_account(response: Response, user: CurrentUser = Depends(get_cur
                         logger.warning("delete_account: %s DELETE returned %s: %s", table, r.status_code, r.text[:200])
                 except Exception as e:
                     logger.warning("delete_account: %s DELETE raised %s", table, e)
-        admin.auth.admin.delete_user(uid)
-        audit_log("account_delete", actor=uid)
+
+    try:
+        await run_db(_delete_rows)
+        await run_db(admin.auth.admin.delete_user, uid)
+        await run_db(audit_log, "account_delete", actor=uid)
     except Exception:
         logger.error("delete_account failed", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not delete your account. Contact support.")
@@ -602,7 +617,7 @@ async def unlink_identity(
     admin = get_supabase_admin()
     uid = user.user_id
     try:
-        auth_user = admin.auth.admin.get_user_by_id(uid)
+        auth_user = await run_db(admin.auth.admin.get_user_by_id, uid)
         u = auth_user.user if auth_user else None
         identities = (u and getattr(u, "identities", None)) or []
         target = next((i for i in identities if getattr(i, "provider", None) == provider), None)
@@ -614,8 +629,8 @@ async def unlink_identity(
                 detail="This is your only sign-in method. Add a password or another provider first.",
             )
         # supabase-py >= 2 exposes `identities.delete` on the admin auth client.
-        admin.auth.admin.unlink_identity(target)  # type: ignore[attr-defined]
-        audit_log("identity_unlinked", actor=uid, metadata={"provider": provider})
+        await run_db(admin.auth.admin.unlink_identity, target)  # type: ignore[attr-defined]
+        await run_db(audit_log, "identity_unlinked", actor=uid, metadata={"provider": provider})
     except HTTPException:
         raise
     except AttributeError:
@@ -633,7 +648,7 @@ async def list_identities(user: CurrentUser = Depends(get_current_user)) -> Dict
     """Return which providers the signed-in user has linked (google / github / email)."""
     admin = get_supabase_admin()
     try:
-        auth_user = admin.auth.admin.get_user_by_id(user.user_id)
+        auth_user = await run_db(admin.auth.admin.get_user_by_id, user.user_id)
         u = auth_user.user if auth_user else None
         identities = (u and getattr(u, "identities", None)) or []
         providers = sorted({getattr(i, "provider", None) for i in identities if getattr(i, "provider", None)})

@@ -4,7 +4,7 @@ from functools import lru_cache
 from dataclasses import dataclass
 from fastapi import Request, HTTPException, Depends
 from app.core.config import settings
-from app.core.database import get_supabase_admin
+from app.core.database import get_supabase_admin, run_db
 
 # Short-lived cache of "user_id → last time we confirmed this account still exists".
 # Without this, a stale JWT whose Supabase auth row was deleted (DELETE /api/auth/account)
@@ -50,7 +50,7 @@ async def _verify_supabase_jwt(token: str) -> CurrentUser:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return CurrentUser(user_id=claims["sub"], jwt=token)
 
-def _confirm_user_exists(user_id: str) -> None:
+async def _confirm_user_exists(user_id: str) -> None:
     """
     Verify the user_id in the JWT still corresponds to an active account. The JWT
     itself is stateless and stays valid until expiry, so without this check a
@@ -58,6 +58,10 @@ def _confirm_user_exists(user_id: str) -> None:
     public.users row (deleted first by DELETE /api/auth/account), which is a
     plain PostgREST select — no "user not found" exception ambiguity, just a
     zero-row result. Cached per user for a short window.
+
+    F-12: this runs on every authenticated request (it's part of
+    get_current_user), so its one blocking PostgREST call is offloaded via
+    run_db() rather than executed inline on the event loop.
     """
     now = time.time()
     last = _USER_EXISTS_CACHE.get(user_id)
@@ -65,7 +69,7 @@ def _confirm_user_exists(user_id: str) -> None:
         return
     admin = get_supabase_admin()
     try:
-        res = admin.table("users").select("user_id").eq("user_id", user_id).limit(1).execute()
+        res = await run_db(admin.table("users").select("user_id").eq("user_id", user_id).limit(1).execute)
     except Exception:
         # Transient PostgREST / network error: don't lock everyone out. The next
         # request retries. Worst case the stale-session window is slightly longer.
@@ -87,12 +91,12 @@ async def get_current_user(request: Request) -> CurrentUser:
             raise HTTPException(status_code=401, detail="Not authenticated")
 
     user = await _verify_supabase_jwt(token)
-    _confirm_user_exists(user.user_id)
+    await _confirm_user_exists(user.user_id)
     return user
 
 async def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
     supabase = get_supabase_admin()
-    user_res = supabase.table("users").select("role").eq("user_id", user.user_id).execute()
+    user_res = await run_db(supabase.table("users").select("role").eq("user_id", user.user_id).execute)
     if not user_res.data or user_res.data[0].get("role") != "admin":
         raise HTTPException(status_code=403, detail="Forbidden. Admin access required.")
     return user

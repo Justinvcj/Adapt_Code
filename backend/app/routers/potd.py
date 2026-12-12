@@ -2,7 +2,7 @@ import hashlib
 from datetime import datetime
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
-from app.core.database import get_supabase_admin, get_supabase_user
+from app.core.database import get_supabase_admin, get_supabase_user, run_db
 from app.core.dependencies import get_current_user, CurrentUser
 
 router = APIRouter(prefix="/api", tags=["potd"])
@@ -12,11 +12,13 @@ router = APIRouter(prefix="/api", tags=["potd"])
 async def get_potd(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
     user_id = user.user_id
     try:
+        # The problems table is a fixed ~473-row catalogue (well under
+        # PostgREST's 1000-row cap) — a single .execute() is safe here (F-13).
         supabase = get_supabase_user(user.jwt)
-        res = supabase.table("problems").select(
+        res = await run_db(supabase.table("problems").select(
             "problem_id, title, description, concept_tag, difficulty_level, hint_text"
-        ).execute()
-        
+        ).execute)
+
         all_problems = res.data or []
         if not all_problems:
             raise HTTPException(status_code=404, detail="No problems found.")
@@ -29,7 +31,7 @@ async def get_potd(user: CurrentUser = Depends(get_current_user)) -> Dict[str, A
         potd = all_problems[potd_idx]
         
         # Determine if current user solved it
-        solved_res = supabase.table("session_events").select("event_id").eq("student_id", user_id).eq("problem_id", potd["problem_id"]).eq("final_verdict", "Accepted").execute()
+        solved_res = await run_db(supabase.table("session_events").select("event_id").eq("student_id", user_id).eq("problem_id", potd["problem_id"]).eq("final_verdict", "Accepted").execute)
         potd["is_solved"] = len(solved_res.data) > 0 if solved_res.data else False
         
         return {"status": "success", "data": potd}

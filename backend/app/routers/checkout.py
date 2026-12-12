@@ -1,7 +1,7 @@
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
 from app.core.config import settings
-from app.core.database import get_supabase_admin, get_supabase_user
+from app.core.database import get_supabase_admin, get_supabase_user, run_db
 from app.core.dependencies import get_current_user, CurrentUser
 
 router = APIRouter(prefix="/api/checkout", tags=["checkout"])
@@ -22,7 +22,7 @@ async def mock_upgrade(user: CurrentUser = Depends(get_current_user)) -> Dict[st
     user_id = user.user_id
     try:
         supabase = get_supabase_user(user.jwt)
-        supabase.table("users").update({"is_pro": True}).eq("user_id", user_id).execute()
+        await run_db(supabase.table("users").update({"is_pro": True}).eq("user_id", user_id).execute)
         return {"status": "success", "message": "Upgraded to AdaptCode Pro (dev)."}
     except Exception:
         from app.core.logging import logger
@@ -37,7 +37,7 @@ async def get_status(user: CurrentUser = Depends(get_current_user)) -> Dict[str,
     """
     try:
         supabase = get_supabase_user(user.jwt)
-        res = supabase.table("users").select("is_pro").eq("user_id", user_id).execute()
+        res = await run_db(supabase.table("users").select("is_pro").eq("user_id", user_id).execute)
         is_pro = False
         if res.data:
             is_pro = res.data[0].get("is_pro", False)
