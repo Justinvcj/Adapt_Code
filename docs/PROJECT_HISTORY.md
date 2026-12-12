@@ -3601,11 +3601,11 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** (pending — see "Dec 12 (Piston load
-test)" above: a direct load test found Python handles 128 concurrent Piston
-requests with zero errors, throughput plateauing ~16-22 req/s, while Java is
-already near-saturated at concurrency 4; the owner approved doubling
-`PISTON_MAX_CONCURRENT` to 8, deployed live as revision
+**Last narrated commit:** `0956d6a` (2026-12-12, see "Dec 12
+(Piston load test)" above: a direct load test found Python handles 128
+concurrent Piston requests with zero errors, throughput plateauing ~16-22
+req/s, while Java is already near-saturated at concurrency 4; the owner
+approved doubling `PISTON_MAX_CONCURRENT` to 8, deployed live as revision
 `adaptcode-backend-00058-n7z`, confirmed via `/health` and
 `gcloud run services describe`). The prior narrated commit, `157125d` (2026-12-12, closing out
 nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
