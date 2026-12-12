@@ -60,7 +60,7 @@ export default function HintsPanel({ problemId, ctx, onRevealedChange }: Props) 
     <div className="hints-panel">
       <div className="hints-intro">
         <Sparkles size={14} />
-        <span>Three graduated hints. Each affects your mastery weight on the next correct solve.</span>
+        <span>Three hints. Opening any of them applies the same flat mastery-credit penalty on your next correct solve — it isn&apos;t graduated by tier.</span>
       </div>
 
       {ORDER.map((tier) => {
