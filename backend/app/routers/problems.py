@@ -181,17 +181,28 @@ async def _resolve_problem_id(problem_id_or_slug: str) -> str:
         return str(_uuid.uuid5(_uuid.NAMESPACE_DNS, f"adaptcode.problem.{slug}"))
 
 
-async def get_problem(jwt: str, problem_id: str):
+async def get_problem(jwt: str, problem_id: str, client: Optional[Any] = None):
     # F-20: `problems` RLS now has no public SELECT policy (see
     # 2026_12_12_lock_down_problems_select.sql) — the Dec 9 "readable by
     # anyone" policy let any anon/authenticated key pull solution_code and
     # hidden test_cases straight off PostgREST, bypassing _strip_answer_fields()
     # entirely. This internal helper still needs the hidden fields (grading
     # needs test_cases, the leak-guard needs solution_code) so it reads via
-    # the service_role client instead of the no-longer-sufficient user JWT —
-    # there's no per-request user client to reuse here either way (F-12).
+    # the service_role client instead of the no-longer-sufficient user JWT.
+    #
+    # F-12's per-request client reuse passes its *user-JWT* client here as
+    # `client=` (same variable it reuses for get_mastery_vector/
+    # get_recent_events, which still allow user-JWT reads) — but that client
+    # has no SELECT access to `problems` at all post-F-20, so unlike
+    # get_unsolved_problem()/get_mastery_vector()'s `client or ...` pattern,
+    # a passed-in client here is NOT reused for the `problems` read itself;
+    # only a fresh/explicit admin client would be valid for that, and
+    # callers should pass their already-built `admin` (new_supabase_admin()),
+    # not their per-request user-JWT `supabase`, if they want to avoid
+    # constructing a second admin client — see submit_code()/abandon_problem()
+    # below for the corrected call sites.
     pid = await _resolve_problem_id(problem_id)
-    admin = new_supabase_admin()
+    admin = client if client is not None else new_supabase_admin()
     res = await run_db(admin.table("problems").select("*").eq("problem_id", pid).execute)
     if not res.data:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -359,7 +370,10 @@ async def submit_code(
     # this doesn't drift off service_role if something earlier in the
     # process signed a user in on the shared client.
     admin = new_supabase_admin()
-    problem = await get_problem(user_jwt, problem_uuid, client=supabase)
+    # get_problem() reads `problems`, which post-F-20 only the service_role
+    # client can read — pass `admin`, not the per-request user-JWT
+    # `supabase`, even though the latter is what F-12 built for reuse here.
+    problem = await get_problem(user_jwt, problem_uuid, client=admin)
     user_mastery = await get_mastery_vector(user_jwt, user_id, client=supabase)
     recent_events = await get_recent_events(user_jwt, user_id, limit=5, client=supabase)
 
@@ -548,7 +562,11 @@ async def submit_code(
         current_difficulty=problem.get("difficulty_level", "medium"),
         mastery_vector=user_mastery,
         user_id=user_id,
-        client=supabase,
+        # select_next_problem() threads this straight into
+        # get_unsolved_problem(), which reads `problems` — post-F-20 that
+        # needs the service_role client, not the per-request user-JWT
+        # `supabase` (same fix as get_problem() above).
+        client=admin,
     )
     if next_prob and next_prob.get("id"):
         # Log the decision that produced next_prob so that when the student
@@ -591,7 +609,9 @@ async def abandon_problem(req: AbandonRequest, user: CurrentUser = Depends(get_c
     admin = new_supabase_admin()
     # F-12: one user-JWT client, reused by both helper calls below.
     supabase = get_supabase_user(user.jwt)
-    problem = await get_problem(user.jwt, req.problem_id, client=supabase)
+    # Same F-20 client-type fix as submit_code() above: get_problem() needs
+    # the service_role client, not the per-request user-JWT one.
+    problem = await get_problem(user.jwt, req.problem_id, client=admin)
     concept = problem["concept_tag"]
     user_mastery = await get_mastery_vector(user.jwt, user_id, client=supabase)
 
@@ -707,6 +727,10 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
         current_difficulty="medium",
         mastery_vector=mastery,
         user_id=user_id,
+        # Reuse the admin client already built above instead of
+        # get_unsolved_problem() constructing its own (F-12 intent; also
+        # correct per F-20 — problems needs service_role, not user-JWT).
+        client=admin,
     )
     if next_problem and next_problem.get("id"):
         # F-06/F-08: log this decision too, so a submission for the problem
