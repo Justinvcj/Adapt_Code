@@ -9,17 +9,17 @@
 -- pg_trigger queries) — NOT by reading the migration files below and hoping
 -- they add up. This file matches what is actually running in production as
 -- of that date, with two caveats:
---   1. The `profiles` and `agent_params` tables exist live but are NOT
---      referenced anywhere in backend/app or frontend/src (grepped: no
---      matches). They appear to be leftovers from an earlier design
---      iteration — `agent_params` in particular looks like a pre-LinUCB
---      per-(student, action) table, superseded by the per-student
---      `agent_state` table below. Both are empty (0 rows) and both carry
---      dangerously permissive RLS policies (`USING (true) WITH CHECK (true)`
---      — world-readable AND world-writable). They are deliberately NOT
---      recreated by this file. See backend/migrations/README.md "Orphaned
---      live objects" for the full writeup and a recommended cleanup
---      migration the owner can choose to run.
+--   1. (Resolved 2026-12-12.) The `profiles` and `agent_params` tables used
+--      to exist live but were never referenced anywhere in backend/app or
+--      frontend/src. `profiles` was dropped in the Dec 10 roadmap sweep.
+--      `agent_params` — a pre-LinUCB per-(student, action) table carrying a
+--      single `student_id = 'pretrained_policy'` row set and a dangerously
+--      permissive `USING (true) WITH CHECK (true)` RLS policy (world-readable
+--      AND world-writable) — was confirmed still orphaned (owner's explicit
+--      call: "drop it if it is of no use") and dropped via a direct migration
+--      on 2026-12-12. The real per-student LinUCB state lives in the
+--      `agent_state` table below, unaffected. See docs/PROJECT_HISTORY.md's
+--      "Dec 12" entry and backend/migrations/README.md for the full writeup.
 --   2. This file is schema-only (DDL). It does not attempt to reproduce the
 --      473-row problem bank or the 12-row bkt_params seed data — those are
 --      data, not schema, and are already live. See

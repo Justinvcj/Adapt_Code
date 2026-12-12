@@ -117,44 +117,36 @@ that let the user-JWT client read this table at all.
   test_cases") describes the *intent* without the file actually
   containing that policy. Banner added pointing here.
 
-## Orphaned live objects (exist in production, not reproduced by `schema.sql`)
+## Orphaned live objects — `profiles` dropped in the Dec 10 roadmap sweep, `agent_params` dropped 2026-12-12
 
-Two tables live in production that are not referenced anywhere in
+Two tables used to live in production without being referenced anywhere in
 `backend/app/` or `frontend/src/` (confirmed by grep — zero matches for
-either table name):
+either table name). Both are now gone:
 
 - **`public.profiles`** — `id uuid PK → auth.users(id)`, `display_name`,
   `created_at`, `current_concept_focus`, `total_problems_attempted`,
   `total_problems_solved`. 0 rows. RLS on with a single policy
   `"Enable all for authenticated users"` (`ALL`, `qual: true`,
-  `with_check: true`) — **any authenticated user can read or write any row
-  in this table, including other users' rows**, since the policy doesn't
-  scope by `auth.uid()`. This looks like Supabase's default "profiles"
+  `with_check: true`) — any authenticated user could read or write any
+  row in this table, including other users' rows, since the policy didn't
+  scope by `auth.uid()`. Looked like Supabase's default "profiles"
   scaffold table from when Auth was first set up, before the app settled
-  on `public.users` as the profile table.
+  on `public.users` as the profile table. Dropped in the Dec 10 roadmap
+  sweep (see `docs/PROJECT_HISTORY.md`).
 - **`public.agent_params`** — `id uuid PK`, `action_name text`,
   `a_matrix jsonb`, `b_vector jsonb`, `created_at`, `last_updated`,
   `student_id text DEFAULT 'pretrained_policy'`, with a unique constraint
-  on `(student_id, action_name)`. 0 rows. RLS on with a single policy
-  `"Enable read/write for all"` (`ALL`, `qual: true`, `with_check: true`)
-  — **world-readable and world-writable, no auth check at all**. This
-  looks like a pre-LinUCB-redesign draft of per-(student, action) bandit
-  state, superseded by the per-student `agent_state` table.
-
-**Risk:** low in practice (both tables are empty and nothing reads them),
-but non-zero: both policies are "any authenticated user" or "literally
-anyone" read/write with no ownership check, so either table could be used
-as free, unmonitored storage by anyone with an account (or by the anon key
-for `agent_params`, which has no `TO authenticated` restriction on its
-policy). Since this track's brief is "document, don't apply," the cleanup
-below was **not run**. If the owner wants it done:
-
-```sql
--- Run manually, after confirming (SELECT count(*) FROM public.profiles;
--- SELECT count(*) FROM public.agent_params;) that both are still empty:
-DROP TABLE IF EXISTS public.profiles;
-DROP TABLE IF EXISTS public.agent_params;
-```
+  on `(student_id, action_name)`. Actually held 5 rows (not 0 as first
+  believed — all under a single shared `student_id = 'pretrained_policy'`,
+  dated 2026-08-29, predating the real per-student LinUCB system). RLS on
+  with a single policy `"Enable read/write for all"` (`ALL`, `qual: true`,
+  `with_check: true`) — world-readable and world-writable, no auth check
+  at all, including by the public anon key. Confirmed via grep this is
+  still unreferenced anywhere in the codebase, confirmed the real
+  per-student bandit state lives in `agent_state` instead, got the owner's
+  explicit go-ahead ("drop it if it is of no use"), and dropped it via a
+  direct migration on 2026-12-12 (`DROP TABLE IF EXISTS public.agent_params;`
+  — see `docs/PROJECT_HISTORY.md`'s "Dec 12" entry for the full writeup).
 
 ## Data-only scripts (not schema, listed for completeness)
 
