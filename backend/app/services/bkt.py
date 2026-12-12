@@ -1,28 +1,77 @@
+import time as _time
 import numpy as np
 
 # BKT Parameters (fixed, not learned)
+#
+# F-29 (2026-12-12): `bkt_params` was seeded during the Dec 10 roadmap sweep
+# with one row per concept, but every row carries the exact same values as
+# DEFAULT_BKT_PARAMS below (verified live: all 12 concept rows are
+# l0=0.300, p_t=0.120, p_g=0.200, p_s=0.100) — the table exists but nothing
+# has ever actually fitted per-concept parameters from real data.
+# Checked whether there's enough session_events to do that now: 1536 rows
+# total, but only across 10 student_ids, and 4 of those (500/410/401/208
+# rows apiece, each confined to a 1-7 hour window) are clearly the Dec 9-11
+# full-catalog QA scripts re-submitting every problem's own starter code
+# once, not real students practicing — not behaviorally representative data
+# an EM/method-of-moments fit could learn from. The remaining 6 real-looking
+# accounts have 1-7 events each. That's not enough signal for a meaningful
+# per-concept fit (least of all a per-concept one across 12 concepts), so
+# faking one here would be worse than the flat default it would replace.
+# Scoped this finding down to what's honestly fixable now: the in-process
+# cache below never expired or could be invalidated (so a future real fit
+# written to bkt_params would silently not take effect until every backend
+# process restarted), and the no-rows-yet fallback path hit the DB on every
+# single call instead of being cached at all. Both fixed with a simple TTL.
+# Real per-concept fitting (and mastery decay/forgetting — also flagged by
+# the audit, also not attempted here) needs a real corpus of organic student
+# attempts first; this file is intentionally left serving the documented
+# flat default until that exists.
 
 from app.core.database import get_supabase
 
-bkt_cache = {}
+DEFAULT_BKT_PARAMS = (0.30, 0.12, 0.20, 0.10)
+
+_BKT_CACHE_TTL_SECONDS = 300
+
+bkt_cache: dict = {}
+_bkt_cache_fetched_at: dict = {}
 
 def get_bkt_params(concept: str):
-    if concept in bkt_cache:
+    now = _time.time()
+    fetched_at = _bkt_cache_fetched_at.get(concept)
+    if fetched_at is not None and (now - fetched_at) < _BKT_CACHE_TTL_SECONDS:
         return bkt_cache[concept]
-    
+
+    params = DEFAULT_BKT_PARAMS
     try:
         supabase = get_supabase()
         res = supabase.table("bkt_params").select("*").eq("concept_tag", concept).execute()
         if res.data:
             p = res.data[0]
             params = (float(p['l0']), float(p['p_t']), float(p['p_g']), float(p['p_s']))
-            bkt_cache[concept] = params
-            return params
     except Exception:
-        pass
-    
-    # Fallback to defaults
-    return (0.30, 0.12, 0.20, 0.10)
+        # Transient DB failure: prefer a stale cached value over silently
+        # falling back to the default if we have one on hand.
+        if concept in bkt_cache:
+            return bkt_cache[concept]
+
+    bkt_cache[concept] = params
+    _bkt_cache_fetched_at[concept] = now
+    return params
+
+def invalidate_bkt_params_cache(concept: str | None = None) -> None:
+    """Clear the in-process bkt_params cache for one concept, or all of them.
+
+    Call this after writing new values to the `bkt_params` table (e.g. from
+    a future fitting job) so the change is picked up on the next lookup
+    instead of waiting out `_BKT_CACHE_TTL_SECONDS` or a process restart.
+    """
+    if concept is None:
+        bkt_cache.clear()
+        _bkt_cache_fetched_at.clear()
+    else:
+        bkt_cache.pop(concept, None)
+        _bkt_cache_fetched_at.pop(concept, None)
 
 # Behavioral penalty weights
 LAMBDA_H = 0.15   # Hint usage — strongest indicator
