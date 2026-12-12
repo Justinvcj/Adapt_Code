@@ -36,7 +36,10 @@ def _make_supabase_mock(problems, solved_ids=()):
 
 
 def _run(user_id, problems, solved_ids=(), concept="arrays", difficulty="easy"):
-    with patch("app.routers.problems.get_supabase_user", return_value=_make_supabase_mock(problems, solved_ids)):
+    # F-20: get_unsolved_problem() now reads `problems` via the service_role
+    # client (new_supabase_admin()), not the user-JWT one — the user-JWT
+    # client has no SELECT policy on `problems` left to read with.
+    with patch("app.routers.problems.new_supabase_admin", return_value=_make_supabase_mock(problems, solved_ids)):
         return asyncio.run(get_unsolved_problem("jwt", user_id, concept, difficulty))
 
 
