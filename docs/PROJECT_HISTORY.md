@@ -2820,6 +2820,36 @@ symptom), and `/api/next-problem`/`/api/problem/potd` through the real backend
 still return clean 200s via the service-role client. **F-19/F-20 is fully closed
 as of this verification**, not just code-complete.
 
+**A third bug, and a second brief production incident, followed the migration
+approval.** The F-19/F-20 session's own post-migration live-verify pass (not
+just the quick diagnostic/next-problem/potd spot-check — a deliberately more
+thorough pass covering `/api/submit` and `/api/abandon` too) found both
+500ing on every call in production: `submit_code()`/`abandon_problem()` pass
+their per-request user-JWT client into `get_problem(..., client=supabase)`,
+but `get_problem()` — like `get_unsolved_problem()` before it — had been
+rewritten for F-20 to read `problems` via the service-role client and never
+gained a matching `client` kwarg, so every call threw a `TypeError`. This was
+confirmed independent of the RLS migration (a pure Python signature bug, not
+a database state issue — reverting the migration would not have helped).
+Sentry's real-time alerting (`ADAPTCODE-BACKEND-D`/`-E`, both `TypeError:
+... got an unexpected keyword argument 'client'`) caught both occurrences
+within minutes of each deploy, cross-checked against Gmail search since no
+Sentry MCP was connected this session. Fixed (`157125d`: `get_problem()` now
+accepts `client`, defaulting to `new_supabase_admin()`; both call sites pass
+their already-built admin client instead of the user-JWT one), tested (102
+passed, same 2 pre-existing failures), deployed, and verified live end to end
+— a fresh QA account's `next-problem` → `start` → `submit` → `abandon`
+sequence all returned clean 200s, no 500s, submission grading working again.
+
+**The pattern across both incidents**: a security fix that moves a table's
+reads from one Supabase client type to another (user-JWT → service_role) is
+not safe to treat as "done" after fixing the one call site an initial grep
+happened to find — it needs an exhaustive search of every call site touching
+that table, and a live-verify pass that actually exercises every affected
+endpoint (not just the ones the original bug report mentioned), because a
+signature mismatch at any missed call site is a guaranteed, 100%-reproducible
+outage the moment that code path is hit by real traffic.
+
 **F-12 (blocking I/O inside `async def` handlers)** — every Supabase/PostgREST
 call and the direct `psycopg2.connect()` calls (`submit_quota.py`,
 `login_lockout.py`, `audit.py`) ran synchronously inside async route handlers,
@@ -3492,16 +3522,15 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `0223820` (2026-12-12, closing out
+**Last narrated commit:** `157125d` (2026-12-12, closing out
 nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
-— across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed; see "Dec 12"
-above for the full writeup, including a real near-incident where a migration was
-applied before its dependent code was deployed (caught and rolled back within a
-minute), a genuine merge-integration bug between two sessions' changes that only
-showed up once `/api/next-problem` was actually exercised live, and the RLS
-migration itself, which correctly required a real human approval step before an
-agent would apply it to production — confirmed closed on both the app and
-database side afterward). Deployed to Cloud Run. The prior narrated commit, `2831113` (2026-12-11, a `String[][]`
+— across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed and the
+orphaned `agent_params` table dropped on the owner's explicit approval; see
+"Dec 12" above for the full writeup, including two brief live production
+incidents (a migration applied before its dependent code was deployed, and a
+second missed call site causing `/api/submit`/`/api/abandon` to 500) — both
+caught within minutes via live-verify passes and Sentry's real-time alerting,
+fixed, redeployed, and confirmed closed end to end). Deployed to Cloud Run. The prior narrated commit, `2831113` (2026-12-11, a `String[][]`
 type-inference gap in the Java harness that silently mistyped
 multi-character-string params/returns as `int[][]` — found only by
 distinguishing a reproducible failure from ordinary Piston flakiness
