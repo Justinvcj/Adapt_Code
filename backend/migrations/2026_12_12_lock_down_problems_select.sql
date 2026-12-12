@@ -1,0 +1,52 @@
+-- Migration: 2026_12_12_lock_down_problems_select.sql
+-- Description: Close F-19/F-20 (docs/roadmap/AUDIT_FINDINGS.md) — drop the
+--              public SELECT policy on `problems` that exposed solution_code
+--              and hidden test_cases to anyone with the anon/authenticated
+--              Supabase key, bypassing the backend entirely.
+--
+-- Context: `2026_11_12_enable_rls_on_public_tables.sql` enabled RLS on
+-- `problems` with zero policies, which correctly locked it to service_role
+-- only — but also, as an unintended side effect, made every real submission
+-- 404 ("Problem not found"), because several backend code paths
+-- (get_problem(), get_unsolved_problem(), run_diagnostic(), the old
+-- potd.py) read `problems` through the user-JWT client, not service_role.
+--
+-- On 2026-12-09 that 404 was "fixed" by adding a `FOR SELECT TO public
+-- USING (true)` policy directly to production (never committed here as a
+-- migration — see backend/migrations/README.md's ledger, entry #13, and
+-- backend/schema.sql's now-stale comment above the `problems` table). That
+-- policy did make submissions work again, but it reintroduced the exact
+-- hole RLS was enabled to close: `solution_code` and every hidden
+-- `test_cases` entry became readable by ANYONE who can reach
+-- `{SUPABASE_URL}/rest/v1/problems` with the public anon key (shipped to
+-- every browser via NEXT_PUBLIC_SUPABASE_ANON_KEY) or any authenticated
+-- user's JWT — a single `curl` call, no FastAPI involved. The backend's own
+-- `_strip_answer_fields()` (problems.py) only strips those fields from
+-- *FastAPI's* response; it can't filter what PostgREST serves directly, and
+-- Postgres RLS policies can't restrict SELECT to a subset of columns.
+--
+-- The real fix (this migration) is to go back to service_role-only access
+-- and fix the actual 404 cause server-side instead: every backend read of
+-- `problems` that a student can trigger now goes through the service_role
+-- client (new_supabase_admin()/get_supabase_admin()), explicitly filtered
+-- in application code to only what each endpoint needs, with
+-- _strip_answer_fields() still applied before any problem row reaches a
+-- non-admin response. See backend/app/routers/problems.py
+-- (get_problem/get_unsolved_problem/run_diagnostic) and
+-- backend/app/routers/potd.py — all switched off the user-JWT client in
+-- the same change that added this migration. Verified live (via the
+-- Supabase MCP server against mnsuaqcrvnocvgbfreei) that this was the only
+-- SELECT policy on `problems`.
+--
+-- Also revokes the overly-broad table-level grants to anon/authenticated
+-- (INSERT/UPDATE/DELETE/TRUNCATE were granted alongside SELECT, confirmed
+-- live via information_schema.role_table_grants) — RLS already denied those
+-- commands with no matching policy, so this changes no behavior, it just
+-- removes grants nothing should have had in the first place.
+--
+-- Integrity: idempotent. DROP POLICY IF EXISTS is a no-op if already gone;
+-- REVOKE on privileges already absent is a no-op.
+
+DROP POLICY IF EXISTS "problems readable by anyone" ON public.problems;
+
+REVOKE ALL PRIVILEGES ON public.problems FROM anon, authenticated;

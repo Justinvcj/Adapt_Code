@@ -2,7 +2,7 @@ import hashlib
 from datetime import datetime
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
-from app.core.database import get_supabase_admin, get_supabase_user
+from app.core.database import new_supabase_admin
 from app.core.dependencies import get_current_user, CurrentUser
 
 router = APIRouter(prefix="/api", tags=["potd"])
@@ -12,7 +12,12 @@ router = APIRouter(prefix="/api", tags=["potd"])
 async def get_potd(user: CurrentUser = Depends(get_current_user)) -> Dict[str, Any]:
     user_id = user.user_id
     try:
-        supabase = get_supabase_user(user.jwt)
+        # F-20: problems has no public SELECT RLS policy anymore (the user-JWT
+        # client would now get zero rows here) — explicit column selection
+        # (never solution_code/test_cases) already made this endpoint safe at
+        # the application layer, so service_role is fine; see problems.py's
+        # get_problem()/run_diagnostic() for the same change.
+        supabase = new_supabase_admin()
         res = supabase.table("problems").select(
             "problem_id, title, description, concept_tag, difficulty_level, hint_text"
         ).execute()

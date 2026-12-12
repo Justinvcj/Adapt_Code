@@ -126,15 +126,26 @@ REVOKE EXECUTE ON FUNCTION promote_user_to_admin(uuid) FROM PUBLIC, anon;
 GRANT  EXECUTE ON FUNCTION promote_user_to_admin(uuid) TO authenticated, service_role;
 
 -- ============================================================================
--- 2. problems — the curriculum (473 live rows). Deliberately world-readable:
---    non-sensitive catalog content, and the backend strips hidden test_cases
---    before returning a problem to a non-admin caller (see
---    backend/app/routers/problems.py). RLS was enabled with ZERO policies
---    during the Nov 11-12 hardening sprint, which (unintentionally) made
---    every real submission 404 for weeks — see docs/PROJECT_HISTORY.md
---    "Dec 9 (night)" Finding B. This SELECT policy is the fix, applied to
---    production directly (no committed migration file — see
---    backend/migrations/README.md "Gaps").
+-- 2. problems — the curriculum (473 live rows). service_role-only: RLS is
+--    enabled with ZERO policies, so only the backend's service_role key can
+--    read or write this table. NOT world-readable, despite an earlier
+--    version of this comment claiming otherwise (that claim described a
+--    `"problems readable by anyone" FOR SELECT TO public USING (true)`
+--    policy applied directly to production on 2026-12-09 to fix every real
+--    submission 404ing — see docs/PROJECT_HISTORY.md "Dec 9 (night)"
+--    Finding B). That policy was a mistake kept alive by its own comment:
+--    `solution_code` and hidden `test_cases` are columns on this same row,
+--    and Postgres RLS can't filter columns — "world-readable" at the row
+--    level meant the reference solution and every hidden test case were
+--    readable by anyone with the anon or an authenticated JWT straight off
+--    PostgREST, bypassing the backend's _strip_answer_fields() entirely
+--    (AUDIT_FINDINGS.md F-19/F-20). Dropped by
+--    2026_12_12_lock_down_problems_select.sql; the 404 it was "fixing" is
+--    fixed properly instead, by switching every student-reachable backend
+--    read of this table (get_problem()/get_unsolved_problem()/
+--    run_diagnostic() in app/routers/problems.py, get_potd() in
+--    app/routers/potd.py) off the user-JWT client and onto service_role,
+--    same as this table's writes already were.
 -- ============================================================================
 CREATE TABLE problems (
     problem_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -154,10 +165,11 @@ CREATE INDEX idx_problems_concept_difficulty ON problems(concept_tag, difficulty
 
 ALTER TABLE problems ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "problems readable by anyone" ON problems
-  FOR SELECT TO public USING (true);
--- No write policy: INSERT/UPDATE/DELETE on `problems` stay service_role-only
--- (the admin router writes with get_supabase_admin(), which bypasses RLS).
+-- No policies at all (SELECT included): every read AND write on `problems`
+-- is service_role-only. The admin router and every student-facing endpoint
+-- alike read/write with get_supabase_admin()/new_supabase_admin(), which
+-- bypasses RLS; application code is responsible for only ever returning
+-- public-safe columns (_strip_answer_fields() in app/routers/problems.py).
 
 -- ============================================================================
 -- 3. sessions — grouped practice sessions, one row per "session" of problems.

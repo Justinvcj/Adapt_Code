@@ -36,7 +36,7 @@ the parts of that trail that are wrong, abandoned, or missing entirely.
 | 10 | `2026_11_11_login_attempts.sql` | yes | Creates `login_attempts`, index on `locked_until`, enables RLS (no policies). | Table, index, and RLS-on-zero-policies all confirmed live. |
 | 11 | `2026_11_11_harden_security_definer_fns.sql` | yes | Locks `register_user`/`promote_user_to_admin` to `service_role`-only EXECUTE; pins `search_path` on 4 functions. | `pg_proc` definitions for all 4 functions show `SET search_path TO 'public', 'pg_temp'` live, matching this file. |
 | 12 | `2026_11_12_enable_rls_on_public_tables.sql` | yes | Enables RLS (zero policies) on `audit_log`, `system_failures`, `problems`. | `audit_log` and `system_failures` confirmed RLS-on/zero-policies live. `problems` has RLS on but is **not** zero-policies anymore — see #13, which came later and added one. |
-| 13 | **(missing file)** `009_add_problems_select_policy` | yes, **but not in this repo** | Per `docs/PROJECT_HISTORY.md` "Dec 9 (night)" Finding B: a single additive `problems FOR SELECT TO public USING (true)` policy, applied directly to production with the owner's sign-off, to fix the bug where RLS-enabled-zero-policies on `problems` made every real submission 404. | `pg_policies` shows exactly this policy live (`"problems readable by anyone"`, `cmd: SELECT`, `qual: true`). **This migration was never committed to this repo as a `.sql` file** — it is referenced only by name in prose in `PROJECT_HISTORY.md`. This is the single clearest example of the "no source of truth" problem: production has an object the repo has no record of creating. `schema.sql` now documents it inline; nothing else in this repo does. |
+| 13 | **(missing file)** `009_add_problems_select_policy` | **superseded 2026-12-12** | Per `docs/PROJECT_HISTORY.md` "Dec 9 (night)" Finding B: a single additive `problems FOR SELECT TO public USING (true)` policy, applied directly to production with the owner's sign-off, to fix the bug where RLS-enabled-zero-policies on `problems` made every real submission 404. | This was the AUDIT_FINDINGS.md F-19/F-20 root cause: the policy made `solution_code` and hidden `test_cases` readable by anyone with the anon/authenticated key via raw PostgREST, bypassing the backend's `_strip_answer_fields()` entirely (RLS can't filter columns, only rows). `2026_12_12_lock_down_problems_select.sql` drops this policy; `problems` is back to zero-policies/service_role-only, and the 404 this was "fixing" is fixed properly instead (every student-reachable backend read of `problems` now goes through the service_role client — see that migration's header comment). |
 | 14 | **(no file at all)** `bkt_params` SELECT policy | yes, **undocumented anywhere** | A `"bkt_params readable by anyone"` policy (`SELECT`, `qual: true`). | Confirmed live via `pg_policies`. No migration file, no `PROJECT_HISTORY.md` mention, nothing. Likely added ad hoc in the same session as #13 (both are "make a backend-only-by-default table world-readable" fixes) but there is zero paper trail. Documented inline in `schema.sql`; flagging here so it isn't lost again. |
 | 15 | `2026_11_12_rls_initplan_perf.sql` | yes | Rewrites ~15 policies' `auth.uid()` calls as `(select auth.uid())` for the Postgres planner (performance only, same predicate). | `pg_policies.qual` for every listed policy shows the `(select auth.uid())` form live. Confirmed applied. |
 | 16 | **(unnamed)** `bkt_params` table creation | yes | `backend/schema.sql` (the pre-2026-12-10 version of this very file) had `CREATE TABLE IF NOT EXISTS bkt_params (...)` with columns `l0, p_t, p_g, p_s`. Not a dated migration — just appended to the bottom of the live schema dump. | Table exists live with exactly these column names/types. The seed data (12 rows) was loaded by a script, not a committed migration — see `docs/PROJECT_HISTORY.md` "Dec 9 (evening)" Finding 2. |
@@ -64,6 +64,18 @@ database that doesn't have them yet to match it. Full context, verification
 queries, and what each session proved before handing this off are in each
 track's hand-over note (ask the owner/orchestrating session for them;
 they're not committed to the repo).
+
+## Applied 2026-12-12
+
+| # | File | What it does |
+|---|---|---|
+| 1 | `2026_12_12_lock_down_problems_select.sql` | Drops the undocumented `"problems readable by anyone"` SELECT policy (ledger #13 above) and revokes the stray INSERT/UPDATE/DELETE/TRUNCATE grants to `anon`/`authenticated` on `problems`. Closes AUDIT_FINDINGS.md F-19/F-20: that policy let anyone with the anon or an authenticated JWT read `solution_code` and hidden `test_cases` straight off PostgREST. Applied directly to production (via the Supabase MCP server, with the owner's sign-off) *and* committed here, unlike #13 — confirmed live via `pg_policies`/`information_schema.role_table_grants` before and after. |
+
+`backend/app/routers/problems.py` (`get_problem`/`get_unsolved_problem`/
+`run_diagnostic`) and `backend/app/routers/potd.py` (`get_potd`) were
+updated in the same change to read `problems` via the service_role client
+instead of the user-JWT one, since the dropped policy was the only thing
+that let the user-JWT client read this table at all.
 
 ## Files in this repo that were never applied to production as written
 
