@@ -2850,6 +2850,74 @@ endpoint (not just the ones the original bug report mentioned), because a
 signature mismatch at any missed call site is a guaranteed, 100%-reproducible
 outage the moment that code path is hit by real traffic.
 
+---
+
+### Dec 12 (Piston load test) — finding the single-instance sandbox's real capacity ceiling, with the owner's go-ahead since no real users existed yet
+
+With the audit backlog closed, the next open question was operational: F-14
+(back-pressure, fixed Dec 10) picked `PISTON_MAX_CONCURRENT=4` somewhat
+arbitrarily — never measured against what the actual EC2 instance can sustain.
+Confirmed with the owner first that no real students were using the app yet
+(so a deliberate load test couldn't degrade anyone's real submissions), then
+ran `backend/scripts/load_test_piston.py` directly against Piston over
+Tailscale (`http://100.114.155.33:2000/api/v2/execute`, the same host
+`backend/.env`'s `PISTON_URL` points at), bypassing the backend's semaphore
+entirely to measure Piston's *own* ceiling rather than the artificial one.
+Ramped real concurrency in steps (2/4/8/16/32/64/128), 3x requests per step,
+stopping automatically once p95 latency crossed 5s or error rate crossed 15%.
+
+**Python** (a real two-sum-shaped submission, not a no-op): **zero errors at
+every concurrency level up to 128** — this directly contradicts the "32%
+runtime_error" scare from the Dec 10 full-catalog QA pass, confirming that
+scare really was QA-script/session-cookie/retry-logic noise, not Piston
+itself failing under load, which several of that entry's own red-herring
+notes already suspected but couldn't fully rule out. Latency and throughput
+by concurrency level:
+
+| concurrency | p50 latency | p95 latency | throughput (req/s) |
+|---|---|---|---|
+| 2 | 0.39s | 0.73s | 4.0 |
+| 4 | 0.69s | 1.75s | 4.5 |
+| 8 | 0.75s | 2.74s | 7.5 |
+| 16 | 1.01s | 1.51s | 14.2 |
+| 32 | 1.05s | 2.49s | 16.2 |
+| 64 | 1.93s | 3.19s | 21.4 |
+| 128 | 3.94s | 6.04s (stopped here) | 21.8 |
+
+Throughput plateaus around **~16–22 requests/second** starting at
+concurrency 16–32 — the real bottleneck is CPU-bound sandbox throughput on a
+single host, not outright request failure. The ramp only stopped at 128
+because p95 latency (6.04s) crossed the 5s threshold, not because anything
+broke.
+
+**Java is a very different story** — a quick supplementary test (same
+two-sum shape, compiled via `javac` inside the sandbox) at just 3 levels:
+
+| concurrency | p50 latency | p95 latency | throughput (req/s) |
+|---|---|---|---|
+| 4 | 3.48s | 4.45s | 1.07 |
+| 16 | 4.44s | 6.00s | 3.17 |
+| 32 | 7.58s | 10.22s | 3.72 |
+
+Java is already near-saturated at the **current** concurrency limit of 4
+(p95 4.45s), and raising concurrency 4x (to 16) barely triples throughput
+(1.07 → 3.17 req/s) while roughly doubling latency — classic CPU-bound
+queueing on a host with few cores, where `javac` compilation dominates
+wall-clock time regardless of how many requests are in flight. Zero errors
+here either, just latency.
+
+**Conclusion**: the single-instance Piston sandbox has plenty of headroom for
+Python above the current `PISTON_MAX_CONCURRENT=4` default, but Java's
+compile-bound cost means that headroom doesn't carry over — bumping the
+limit mainly helps Python-heavy bursts, and pushing it too high risks
+several concurrent Java compiles badly serializing against each other on
+whatever CPU the EC2 instance actually has (not separately verified here —
+no SSH key access to query `nproc` directly; inferred from the Java
+numbers). `PISTON_MAX_CONCURRENT` was confirmed not set as a Cloud Run env
+var (falling back to the code default of 4) via `gcloud run services
+describe`. No config change applied yet — see the owner's decision in the
+conversation this entry is drawn from for whether/how far to raise it.
+
 **F-12 (blocking I/O inside `async def` handlers)** — every Supabase/PostgREST
 call and the direct `psycopg2.connect()` calls (`submit_quota.py`,
 `login_lockout.py`, `audit.py`) ran synchronously inside async route handlers,
@@ -3522,7 +3590,13 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** `157125d` (2026-12-12, closing out
+**Last narrated commit:** (pending — see "Dec 12 (Piston load test)" above,
+not yet committed as of this footer update: a direct load test of the single
+Piston EC2 instance over Tailscale, bypassing the backend's semaphore, found
+Python handles 128 concurrent requests with zero errors — throughput plateaus
+~16-22 req/s — while Java is already near-saturated at the current
+concurrency limit of 4, pointing to a CPU-bound host rather than a Piston
+software limit). The prior narrated commit, `157125d` (2026-12-12, closing out
 nine remaining Nov-16 audit findings — F-09/F-10/F-12/F-13/F-19/F-20/F-27/F-29/F-32
 — across four parallel sessions, plus F-23/F-24/F-33 confirmed/closed and the
 orphaned `agent_params` table dropped on the owner's explicit approval; see
