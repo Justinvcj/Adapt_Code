@@ -3669,7 +3669,7 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
-**Last narrated commit:** PENDING (2026-12-12, see "Dec 12
+**Last narrated commit:** `e864017` (2026-12-12, see "Dec 12
 (Piston load test, mixed)" above: a mixed Python/Java load test found that
 a global concurrency cap alone undersold the real latency cost of mixing
 the two — Java compiles were dragging Python's own latency up too — fixed
