@@ -378,9 +378,30 @@ export default function SettingsPage() {
                 <h3>Notifications</h3>
                 <p className="set-sub">Choose what you hear from AdaptCode.</p>
                 <div className="pref-group">
-                  <label className="pref-toggle"><input type="checkbox" defaultChecked /> <span><b>Daily streak reminder</b><small>Pings you if you haven&apos;t solved anything by evening.</small></span></label>
-                  <label className="pref-toggle"><input type="checkbox" defaultChecked /> <span><b>Weekly summary</b><small>Mastery deltas, longest streak, top concept each week.</small></span></label>
-                  <label className="pref-toggle"><input type="checkbox" /> <span><b>Contest reminders</b><small>Day-of ping for contests you joined.</small></span></label>
+                  <label className="pref-toggle">
+                    <input
+                      type="checkbox"
+                      checked={prefs.notify_daily_streak}
+                      onChange={(e) => update({ notify_daily_streak: e.target.checked })}
+                    />
+                    <span><b>Daily streak reminder</b><small>Pings you if you haven&apos;t solved anything by evening.</small></span>
+                  </label>
+                  <label className="pref-toggle">
+                    <input
+                      type="checkbox"
+                      checked={prefs.notify_weekly_summary}
+                      onChange={(e) => update({ notify_weekly_summary: e.target.checked })}
+                    />
+                    <span><b>Weekly summary</b><small>Mastery deltas, longest streak, top concept each week.</small></span>
+                  </label>
+                  <label className="pref-toggle">
+                    <input
+                      type="checkbox"
+                      checked={prefs.notify_contest_reminders}
+                      onChange={(e) => update({ notify_contest_reminders: e.target.checked })}
+                    />
+                    <span><b>Contest reminders</b><small>Day-of ping for contests you joined.</small></span>
+                  </label>
                 </div>
               </>
             )}
@@ -399,8 +420,18 @@ export default function SettingsPage() {
                     />
                     {' '}<span><b>Public profile</b><small>Your display name and solved count appear on the leaderboard. Off by default.</small></span>
                   </label>
-                  <label className="pref-toggle"><input type="checkbox" /> <span><b>Public submissions</b><small>Others can see your code on accepted problems.</small></span></label>
-                  <label className="pref-toggle"><input type="checkbox" defaultChecked /> <span><b>Help improve AdaptCode</b><small>Share anonymised attempt patterns to tune the engine.</small></span></label>
+                  {/* "Public submissions" removed 2026-12-14: no public-
+                      submissions feature exists anywhere in the backend --
+                      this toggle implied a privacy-relevant state change
+                      that could never actually happen either way it sat. */}
+                  <label className="pref-toggle">
+                    <input
+                      type="checkbox"
+                      checked={prefs.share_telemetry}
+                      onChange={(e) => update({ share_telemetry: e.target.checked })}
+                    />
+                    <span><b>Help improve AdaptCode</b><small>Share anonymised attempt patterns to tune the engine.</small></span>
+                  </label>
                 </div>
                 <div className="pref-foot" style={{ marginTop: 16 }}>
                   <button

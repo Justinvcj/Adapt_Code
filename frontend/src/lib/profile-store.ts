@@ -23,6 +23,26 @@ export type LearningPrefs = {
   show_explanations: 'on_wrong' | 'always' | 'never';
   theme: Theme;
   reduced_motion: boolean;
+  // Found 2026-12-14: the Notifications tab's three checkboxes were plain
+  // uncontrolled <input defaultChecked> elements with no onChange handler
+  // at all -- every other toggle on the Settings page persists via this
+  // store, but these silently discarded any change and reset to their
+  // hardcoded default on every reload. No email/push-sending backend
+  // exists yet, so toggling these still doesn't cause a real notification
+  // to be sent -- but the preference itself is now at least remembered,
+  // consistent with the rest of this page, instead of being pure theater.
+  notify_daily_streak: boolean;
+  notify_weekly_summary: boolean;
+  notify_contest_reminders: boolean;
+  // Same fix, Privacy tab's "Help improve AdaptCode" toggle. Its sibling,
+  // "Public submissions", was removed outright rather than wired up here:
+  // no "public_submission"/anything like it exists anywhere in the backend
+  // (grepped for it), so unlike notifications there's no real future
+  // feature this represents -- it implied a privacy-relevant state
+  // (your code becoming visible to others) that can never actually happen,
+  // which is worse than inert, it's actively misleading either way the
+  // toggle sits.
+  share_telemetry: boolean;
 };
 
 // Empty defaults — each browser starts with no identity. Real values come
@@ -44,6 +64,10 @@ const DEFAULT_PREFS: LearningPrefs = {
   show_explanations: 'on_wrong',
   theme: 'light',
   reduced_motion: false,
+  notify_daily_streak: true,
+  notify_weekly_summary: true,
+  notify_contest_reminders: false,
+  share_telemetry: true,
 };
 
 const PROFILE_KEY = 'adaptcode.profile.v1';
