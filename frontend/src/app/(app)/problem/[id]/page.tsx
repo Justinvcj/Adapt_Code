@@ -66,6 +66,7 @@ function adaptBackendProblem(b: MinimalBackendProblem, slug: string, fallback?: 
     description: b.description,
     examples: (b.examples && b.examples.length > 0) ? b.examples : (fallback?.examples ?? []),
     constraints: (b.constraints && b.constraints.length > 0) ? b.constraints : (fallback?.constraints ?? []),
+    hintText: b.hint_text ?? fallback?.hintText ?? null,
     starter: starter as Problem['starter'],
     solution: fallback?.solution ?? { java: '', python: '', javascript: '', cpp: '' },
     defaultTestcase: fallback?.defaultTestcase ?? {
@@ -525,6 +526,7 @@ export default function ProblemPage() {
             {pTab === 'hints' && (
               <HintsPanel
                 problemId={problem.slug}
+                hintText={problem.hintText}
                 ctx={{
                   attempt_count:        attemptCount,
                   compile_errors:       compileErrors,

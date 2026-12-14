@@ -13,6 +13,7 @@ export type Problem = {
   description: string;
   examples: Example[];
   constraints: string[];
+  hintText?: string | null;
   starter: Record<'java' | 'python' | 'javascript' | 'cpp', string>;
   solution: Record<'java' | 'python' | 'javascript' | 'cpp', string>;
   defaultTestcase: { input: Record<string, string>; expected: string };

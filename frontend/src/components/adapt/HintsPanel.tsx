@@ -5,20 +5,42 @@ import toast from 'react-hot-toast';
 import {
   getHints, isHintAvailable, nextAvailableAt,
   TIER_LABEL, TIER_PENALTY_LABEL,
-  type HintTier, type HintCtx,
+  type HintTier, type HintCtx, type Hint, type ProblemHints,
 } from '@/data/hints';
 import { hintsAPI } from '@/lib/api';
 
 type Props = {
   problemId: string;
   ctx: HintCtx;
+  // The catalog's real per-problem hint text (backend `problems.hint_text`),
+  // when the backend has one. Found during a 2026-12-14 UI sweep: this panel
+  // only ever looked up a tiny hardcoded demo dataset (getHints() below,
+  // covering a couple of offline-fallback problems) and showed "No hints
+  // available" for every real catalog problem, even ones with real hint
+  // content in the database. Real hints are a flat string -- usually 1-2
+  // LeetCode-style hints joined by a blank line, with no tier labels of
+  // their own -- so they're mapped onto the existing nudge/scaffold/
+  // near_solution slots in order (as many as exist), reusing the same
+  // escalating-availability UX rather than inventing a new one.
+  hintText?: string | null;
   onRevealedChange?: (revealed: HintTier[]) => void;
 };
 
 const ORDER: HintTier[] = ['nudge', 'scaffold', 'near_solution'];
 
-export default function HintsPanel({ problemId, ctx, onRevealedChange }: Props) {
-  const data = getHints(problemId);
+function hintsFromRealText(hintText: string): ProblemHints {
+  const pieces = hintText.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
+  const hints = {} as Record<HintTier, Hint>;
+  ORDER.forEach((tier, i) => {
+    const body = pieces[i];
+    if (!body) return;
+    hints[tier] = { tier, title: TIER_LABEL[tier], body, mastery_multiplier: 1 };
+  });
+  return { problem_id: '', hints };
+}
+
+export default function HintsPanel({ problemId, hintText, ctx, onRevealedChange }: Props) {
+  const data = hintText ? hintsFromRealText(hintText) : getHints(problemId);
   const [revealed, setRevealed] = useState<Set<HintTier>>(new Set());
   const [confirmTier, setConfirmTier] = useState<HintTier | null>(null);
 
@@ -35,9 +57,16 @@ export default function HintsPanel({ problemId, ctx, onRevealedChange }: Props) 
     );
   }
 
+  const availableTiers = ORDER.filter((t) => data.hints[t]);
+
+  // Ordering is relative to `availableTiers`, not the fixed 3-slot `ORDER`
+  // -- real hint_text data often only fills 1-2 of the 3 slots (see
+  // hintsFromRealText above), so a problem with only scaffold+near_solution
+  // content must let scaffold unlock first, not perpetually block on a
+  // nudge tier that was never rendered.
   const canUnlock = (tier: HintTier): boolean => {
-    const idx = ORDER.indexOf(tier);
-    for (let i = 0; i < idx; i++) if (!revealed.has(ORDER[i])) return false;
+    const idx = availableTiers.indexOf(tier);
+    for (let i = 0; i < idx; i++) if (!revealed.has(availableTiers[i])) return false;
     return true;
   };
 
@@ -60,11 +89,14 @@ export default function HintsPanel({ problemId, ctx, onRevealedChange }: Props) 
     <div className="hints-panel">
       <div className="hints-intro">
         <Sparkles size={14} />
-        <span>Three hints. Opening any of them applies the same flat mastery-credit penalty on your next correct solve — it isn&apos;t graduated by tier.</span>
+        <span>
+          {availableTiers.length === 1 ? 'One hint.' : `${availableTiers.length} hints.`} Opening
+          {availableTiers.length === 1 ? ' it applies' : ' any of them applies'} the same flat mastery-credit penalty on your next correct solve — it isn&apos;t graduated by tier.
+        </span>
       </div>
 
-      {ORDER.map((tier) => {
-        const hint = data.hints[tier];
+      {availableTiers.map((tier) => {
+        const hint = data.hints[tier]!;
         const available = isHintAvailable(ctx, tier);
         const isRevealed = revealed.has(tier);
         const canOrder = canUnlock(tier);
@@ -93,7 +125,7 @@ export default function HintsPanel({ problemId, ctx, onRevealedChange }: Props) 
                   {available && canOrder
                     ? 'Ready to reveal.'
                     : !canOrder
-                    ? `Unlock ${TIER_LABEL[ORDER[ORDER.indexOf(tier) - 1]]} first.`
+                    ? `Unlock ${TIER_LABEL[availableTiers[availableTiers.indexOf(tier) - 1]]} first.`
                     : nextAvailableAt(ctx, tier)}
                 </div>
                 <div className="hint-progress">
