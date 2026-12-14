@@ -9,7 +9,7 @@ import Landing from '@/components/adapt/Landing';
 import { CONCEPTS, CONCEPT_BY_ID } from '@/data/concepts';
 import { useProfile } from '@/lib/profile-store';
 import { useAuth } from '@/lib/auth-context';
-import { useLiveMastery, useLiveStats, pickWeakestUnlocked } from '@/lib/live-data';
+import { useLiveMastery, useLiveStats, useLiveHeatmap, pickWeakestUnlocked } from '@/lib/live-data';
 
 const LEARNED = 0.85;
 const DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
@@ -22,10 +22,25 @@ function greeting(): string {
   return 'Good evening';
 }
 
-function seededWeek(seed: number) {
-  let s = seed;
-  const r = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
-  return DAYS.map(() => Math.round(r() * 8));
+// This week's submission counts (Monday..Sunday) from the real
+// /api/stats/heatmap data -- previously `seededWeek(42)` (a hardcoded,
+// seeded-PRNG fake week, identical for every account, every load) was
+// shown here instead. Found during a 2026-12-14 UI sweep: the same "25
+// submissions" and bar pattern appeared for every account tested, which
+// is what gave it away -- real activity should vary per account.
+function thisWeekCounts(entries: { date: string; count: number }[]): number[] {
+  const byDate = new Map(entries.map((e) => [e.date, e.count]));
+  const now = new Date();
+  // ISO week: Monday = 0 .. Sunday = 6.
+  const dow = (now.getDay() + 6) % 7;
+  const monday = new Date(now);
+  monday.setDate(now.getDate() - dow);
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(monday);
+    d.setDate(monday.getDate() + i);
+    const key = d.toISOString().slice(0, 10);
+    return byDate.get(key) ?? 0;
+  });
 }
 
 export default function TodayPage() {
@@ -34,6 +49,7 @@ export default function TodayPage() {
   const { profile } = useProfile();
   const { mastery } = useLiveMastery();
   const { stats } = useLiveStats();
+  const { entries: heatmapEntries } = useLiveHeatmap();
 
   if (status === 'loading') {
     return <div style={{ minHeight: '100dvh', background: 'var(--bg)' }} />;
@@ -66,7 +82,7 @@ export default function TodayPage() {
     ? ` Learning it opens ${opens.map((c) => c.title).join(' and ')}.`
     : '';
 
-  const weekData = seededWeek(42);
+  const weekData = thisWeekCounts(heatmapEntries);
   const weekTotal = weekData.reduce((a, b) => a + b, 0);
   const weekMax = Math.max(...weekData, 1);
 
