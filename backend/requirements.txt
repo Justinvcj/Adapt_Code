@@ -13,7 +13,7 @@ pydantic-settings==2.16.4
 httpx==0.28.1  # capped below 0.29 by supabase==2.31.0's own httpx<0.29,>=0.26 constraint
 socksio==1.0.0
 slowapi==0.1.10
-numpy==2.2.6
+numpy==2.5.5
 supabase==2.31.0
 email-validator==2.4.0
 psycopg2-binary==2.9.13
