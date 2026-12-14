@@ -3772,6 +3772,111 @@ ever exercise. A periodic real-browser click-through, not just API-level
 QA scripts, caught three bugs in one sitting that had apparently been live
 for a long time.
 
+### Dec 14 (continued) — "go berserk": a full UI sweep finds six more real bugs, all fixed and deployed
+
+Told directly to sweep the rest of the UI the same way the first pass did
+(not just the problem page) — Mastery, the concept map, Leaderboard,
+Settings, and every tab on the problem page — and to go after it hard.
+Six more real, previously-undiscovered bugs, all fixed, deployed, and
+live-verified on `adapt-code.vercel.app`:
+
+1. **Fake filler problems and stale difficulty counts on short concepts.**
+   `/mastery/[concept]/page.tsx` padded any concept with fewer than 18 real
+   catalog problems (`basic_syntax`: 17, `strings`: 15) with unrelated
+   random problems from the old mock dataset to hit a fixed row count —
+   "Merge Intervals" rendered under the heading "Problems in Basic Syntax".
+   Separately, the "Difficulty" breakdown and "Solved X / Y" denominator
+   came from a hardcoded `concept.problems` table
+   (`src/data/concepts.ts`) that was never updated after the real
+   473-problem catalog replaced the early mock data — it claimed
+   `basic_syntax` has 24 problems, all Easy, when the live catalog has 17
+   across Easy/Medium/Hard (every one of the 12 concepts had a similarly
+   stale count; these two were just the ones with few enough real problems
+   to also trigger the filler bug). Fixed: removed the filler entirely, and
+   compute both the difficulty breakdown and the total from the live
+   fetched problem list when available, falling back to the static table
+   only when the backend is unreachable. Verified on 3 concepts — the two
+   previously-padded ones, plus `arrays` (already ≥18 real problems,
+   confirming no regression).
+
+2. **The "Continue with GitHub" button sent students to a raw HTTP 400.**
+   It called `sb.auth.signInWithOAuth({provider: 'github'})`, but Supabase
+   has no GitHub provider configured — clicking it actually navigated the
+   browser to `auth/v1/authorize?provider=github`, which 400'd, with no
+   toast or graceful in-app fallback (confirmed live by clicking it).
+   Removed from login/signup and the Settings "Social accounts" section
+   (which only ever showed "Not connected" there with no way to connect).
+   Google OAuth is unaffected.
+
+3. **The Today page's "This week" activity chart was 100% fake.**
+   `weekData = seededWeek(42)` — a hardcoded Lehmer-PRNG generator — produced
+   the exact same 7 numbers (and the same "25 submissions" total) for every
+   account, every load, forever. Caught because that exact number kept
+   appearing across multiple completely different test accounts. A real
+   per-day endpoint already existed (`/api/stats/heatmap` via
+   `useLiveHeatmap()`) but had never been wired into this page — almost
+   certainly dropped during the Nov 18 Today-page rebuild (the "Current
+   state" section above already notes "ActivityRail removed from the Today
+   page" from that pass) and replaced with the placeholder generator, which
+   then just never got swapped back. Fixed with `thisWeekCounts()`, mapping
+   the real heatmap entries onto the current Mon–Sun week with zero-fill for
+   inactive days. Verified live: the chart and total now vary correctly per
+   account and per day (confirmed by watching this session's own test
+   submissions increment the real "This week" count from 0 → 1 → 2 in real
+   time).
+
+4. **The Hints panel showed "No hints available" for problems that have
+   real hints.** `HintsPanel.tsx` only ever looked up a tiny hardcoded demo
+   dataset (`getHints(problemId)` in `data/hints.ts`, covering a couple of
+   offline-fallback problems) and never read the backend's real
+   `problems.hint_text` field at all, even though the API already returned
+   it (confirmed: "Smallest Even Multiple" has real hint text in Supabase,
+   and `/api/problems/{id}` already serves it — the frontend just dropped it
+   on the floor). Since real hint text is a flat string (1-2 LeetCode-style
+   hints joined by a blank line, with no tier labels of its own), it's now
+   mapped onto the existing nudge/scaffold/near_solution slots in order —
+   reusing the three-tier escalating-availability UX this project already
+   built (and already correctly documents, per the Dec 12 F-10 entry, as
+   backed by one flat backend penalty regardless of tier) rather than
+   inventing a new interaction model. Generalized the tier-ordering logic to
+   key off however many real hints exist (1-3), so a problem with only 1-2
+   hints doesn't permanently block on a tier that was never rendered.
+   Verified live: reveals the real hint text correctly, gating behaves
+   correctly with only 2 of 3 tiers present.
+
+5. **The problem page's two-column layout silently clipped content at
+   768–1000px window widths.** `.prob-l`/`.prob-r`'s side-by-side split only
+   stacked into one column below 768px — the same breakpoint that hides the
+   sidebar. But the sidebar stays visible from 768px up, and the two panes'
+   min-widths (`prob-l`: 320px, `prob-r`: effectively rigid via
+   `flex:none`) need roughly 1050px total to fit alongside it, so between
+   ~768px and ~1000px the sidebar was visible, the panes didn't have room,
+   and `prob-l`'s own `overflow:hidden` silently clipped its content on the
+   left edge instead of scrolling or stacking — e.g. "Your accepted
+   submissions" rendered as "ccepted submissions". Found at the Browser
+   pane's default (narrower) width. Fixed with a separate 1100px breakpoint
+   that stacks just this page's panes, independent of the sidebar's own
+   (lower) 768px one. Verified: correct stacked layout at the
+   previously-broken width, unchanged side-by-side layout at 1440px.
+
+6. Also specifically re-verified as *not* bugs, after initially looking
+   suspicious: a transient "AI tutor is reviewing your code…" generic
+   placeholder shown for a few seconds before the real Gemini explanation
+   replaces it (by design, not stale content); and several apparent
+   mastery/stats discrepancies between consecutive page reads that turned
+   out to be a harmless Next.js router-cache artifact (a stale cached
+   render briefly shown on navigation, self-correcting within ~2-3 seconds
+   every single time, confirmed by direct SQL cross-checks against the real
+   `session_events`/`mastery_scores` rows each time it came up).
+
+Deployed across four production Vercel builds (`c302562`, `878f907`,
+`b19f14b`, `c3d2ae2`, `cdad09d` — the mastery-page, GitHub-removal,
+heatmap, hints, and layout fixes respectively). This sweep is still not
+exhaustive — the search palette, concept map hover/pan, badges, and a real
+mobile-width pass weren't covered — but every surface actually driven in a
+real browser this session had at least one real, previously-undetected
+bug, which says something about how much API-level QA alone misses.
+
 **Last narrated commit:** `dbbc8bc` (2026-12-14, see "Dec 14 — a real
 browser pass finds two frontend bugs and a catalog-wide content bug no
 prior QA pass could have caught" above: the editor-sync fix, the honest
