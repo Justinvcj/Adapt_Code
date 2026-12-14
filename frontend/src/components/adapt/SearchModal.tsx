@@ -3,14 +3,55 @@ import { useEffect, useState, useCallback } from 'react';
 import { Search } from 'lucide-react';
 import Link from 'next/link';
 import { PROBLEMS } from './data';
+import { problemsAPI, API_ENABLED } from '@/lib/api';
+
+type Row = { id: number; title: string; diff: 'Easy' | 'Medium' | 'Hard'; slug: string };
+
+// Matches titleToSlug() in app/(app)/problems/page.tsx -- the backend's own
+// slug resolution (_build_slug_map() in app/routers/problems.py) is built
+// from exactly this transform of each problem's title, so it must stay
+// identical to both.
+function titleToSlug(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+const FALLBACK_ROWS: Row[] = PROBLEMS.map((p) => ({
+  id: p.id, title: p.title, diff: p.diff, slug: p.id === 1 ? 'two-sum' : 'coming-soon',
+}));
 
 export default function SearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [q, setQ] = useState('');
   const [focus, setFocus] = useState(-1);
+  // Real catalog titles/slugs from the backend -- previously this modal
+  // only ever searched the static offline-fallback PROBLEMS list and
+  // hardcoded every result except "Two Sum" to link to /problem/coming-soon
+  // regardless of what was actually clicked, so searching for any of the
+  // other 472 real catalog problems was a guaranteed dead end. Found during
+  // the 2026-12-14 UI sweep.
+  const [rows, setRows] = useState<Row[]>(FALLBACK_ROWS);
+
+  useEffect(() => {
+    if (!API_ENABLED) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await problemsAPI.list();
+        if (!cancelled && r?.data) {
+          setRows(r.data.map((p, i) => ({
+            id: i + 1,
+            title: p.title,
+            diff: (p.difficulty_level.charAt(0).toUpperCase() + p.difficulty_level.slice(1)) as Row['diff'],
+            slug: titleToSlug(p.title),
+          })));
+        }
+      } catch { /* keep offline fallback */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const results = (q
-    ? PROBLEMS.filter((p) => p.title.toLowerCase().includes(q.toLowerCase()))
-    : PROBLEMS
+    ? rows.filter((p) => p.title.toLowerCase().includes(q.toLowerCase()))
+    : rows
   ).slice(0, 8);
 
   useEffect(() => {
@@ -24,7 +65,7 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
     if (e.key === 'ArrowUp') { e.preventDefault(); setFocus((f) => Math.max(f - 1, 0)); }
     if (e.key === 'Enter' && focus >= 0) {
       const p = results[focus];
-      if (p) { window.location.href = `/problem/${p.id === 1 ? 'two-sum' : 'coming-soon'}`; onClose(); }
+      if (p) { window.location.href = `/problem/${p.slug}`; onClose(); }
     }
   }, [open, results, focus, onClose]);
 
@@ -50,7 +91,7 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
               return (
                 <Link
                   key={p.id}
-                  href={`/problem/${p.id === 1 ? 'two-sum' : 'coming-soon'}`}
+                  href={`/problem/${p.slug}`}
                   onClick={onClose}
                   className={`sm-r ${focus === i ? 'focused' : ''}`}
                 >
