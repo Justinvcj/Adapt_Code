@@ -4,7 +4,6 @@ import Logo from '@/components/adapt/Logo';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import toast from 'react-hot-toast';
-import { GithubIcon } from '@/components/adapt/icons';
 import { useAuth } from '@/lib/auth-context';
 import { ApiError, ApiOffline, API_ENABLED } from '@/lib/api';
 import { getSupabaseBrowser, SUPABASE_BROWSER_ENABLED } from '@/lib/supabase';
@@ -244,6 +243,12 @@ function LoginPageInner() {
           <>
           <div className="l-divider">or</div>
 
+          {/* GitHub removed 2026-12-14: Supabase has no GitHub provider
+              configured, so "Continue with GitHub" sent the student to a raw
+              HTTP 400 on Supabase's own domain (auth/v1/authorize) instead of
+              signing them in -- confirmed live, not a toast-catchable client
+              error. Re-add only once a real GitHub OAuth app + client secret
+              are configured in the Supabase dashboard. */}
           <div className="auth-social">
             <button
               className="social-btn"
@@ -277,32 +282,6 @@ function LoginPageInner() {
                 <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335" />
               </svg>
               Continue with Google
-            </button>
-            <button
-              className="social-btn"
-              disabled={busy}
-              onClick={async () => {
-                if (!API_ENABLED || !SUPABASE_BROWSER_ENABLED) {
-                  toast.error('GitHub sign-in needs Supabase to be configured.');
-                  return;
-                }
-                const sb = getSupabaseBrowser();
-                if (!sb) {
-                  toast.error('GitHub sign-in is not available.');
-                  return;
-                }
-                setBusy(true);
-                const { error } = await sb.auth.signInWithOAuth({
-                  provider: 'github',
-                  options: { redirectTo: `${window.location.origin}/auth/callback` },
-                });
-                if (error) {
-                  setBusy(false);
-                  toast.error(error.message);
-                }
-              }}
-            >
-              <GithubIcon size={16} /> Continue with GitHub
             </button>
           </div>
 

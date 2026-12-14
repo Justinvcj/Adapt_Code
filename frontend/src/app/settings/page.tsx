@@ -8,7 +8,6 @@ import {
 import toast from 'react-hot-toast';
 import Navbar from '@/components/adapt/Navbar';
 import Footer from '@/components/adapt/Footer';
-import { GithubIcon } from '@/components/adapt/icons';
 import { usePrefs, useProfile } from '@/lib/profile-store';
 import { useAuth } from '@/lib/auth-context';
 import { authAPI, ApiError, ApiOffline, API_ENABLED } from '@/lib/api';
@@ -174,7 +173,6 @@ export default function SettingsPage() {
   };
 
   const googleLinked = linked.includes('google');
-  const githubLinked = linked.includes('github');
 
   return (
     <>
@@ -226,23 +224,9 @@ export default function SettingsPage() {
                       <span style={{ fontSize: 12, color: 'var(--tx-3)' }}>Not connected</span>
                     )}
                   </div>
-                  <div className="social-row">
-                    <div className="social-row-icon"><GithubIcon size={18} /></div>
-                    <div className="social-row-name">GitHub</div>
-                    {!linkedLoaded ? (
-                      <span style={{ fontSize: 12, color: 'var(--tx-3)' }}>…</span>
-                    ) : githubLinked ? (
-                      <button
-                        className="btn-disconnect"
-                        disabled={busyProvider === 'github'}
-                        onClick={() => disconnect('github')}
-                      >
-                        {busyProvider === 'github' ? 'Disconnecting…' : 'Disconnect'}
-                      </button>
-                    ) : (
-                      <span style={{ fontSize: 12, color: 'var(--tx-3)' }}>Not connected</span>
-                    )}
-                  </div>
+                  {/* GitHub row removed 2026-12-14: no GitHub provider is
+                      configured in Supabase, so this could never actually
+                      connect -- see login/page.tsx for the full story. */}
                 </div>
               </>
             )}
