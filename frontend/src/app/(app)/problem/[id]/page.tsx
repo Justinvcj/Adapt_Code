@@ -35,6 +35,11 @@ type MinimalBackendProblem = {
   test_cases?: Array<{ input: string; expected_output: string; is_hidden?: boolean }>;
   hint_text?: string | null;
   starter_code?: Record<string, unknown>;
+  // Backfilled 2026-12-14 (backend/scripts/backfill_problem_examples.py) --
+  // previously the ingestion only copied `description`, which left every
+  // problem's real examples/constraints missing from the UI entirely.
+  examples?: Array<{ input: string; output: string; explanation?: string }>;
+  constraints?: string[];
 };
 
 function adaptBackendProblem(b: MinimalBackendProblem, slug: string, fallback?: Problem): Problem {
@@ -59,8 +64,8 @@ function adaptBackendProblem(b: MinimalBackendProblem, slug: string, fallback?: 
     acceptance: fallback?.acceptance ?? 55,
     summary: fallback?.summary ?? ((b.description || '').split('\n')[0]?.slice(0, 180) || b.title),
     description: b.description,
-    examples: fallback?.examples ?? [],
-    constraints: fallback?.constraints ?? [],
+    examples: (b.examples && b.examples.length > 0) ? b.examples : (fallback?.examples ?? []),
+    constraints: (b.constraints && b.constraints.length > 0) ? b.constraints : (fallback?.constraints ?? []),
     starter: starter as Problem['starter'],
     solution: fallback?.solution ?? { java: '', python: '', javascript: '', cpp: '' },
     defaultTestcase: fallback?.defaultTestcase ?? {
@@ -502,10 +507,12 @@ export default function ProblemPage() {
                       {`${ex.input}\n→ ${ex.output}${ex.explanation ? `\n(${ex.explanation})` : ''}`}
                     </div>
                   ))}
-                  <div className="p-constraints">
-                    <h4>Constraints</h4>
-                    <ul>{problem.constraints.map((c, i) => <li key={i}>{c}</li>)}</ul>
-                  </div>
+                  {problem.constraints.length > 0 && (
+                    <div className="p-constraints">
+                      <h4>Constraints</h4>
+                      <ul>{problem.constraints.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                    </div>
+                  )}
                   {concept && (
                     <div className="p-teachbox">
                       <div className="p-teachbox-head"><Lightbulb size={13} /> Why this problem is here</div>

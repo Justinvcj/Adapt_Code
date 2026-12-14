@@ -158,6 +158,13 @@ CREATE TABLE problems (
     solution_code TEXT,
     solution_explanation TEXT,
     starter_code JSONB,
+    -- examples/constraints (2026_12_14_add_problem_examples_constraints.sql):
+    -- the scraper's own structured fields, dropped by the original ingestion
+    -- (which only copied `description`) -- see that migration's header for
+    -- the full story. `description` itself was rewritten at the same time to
+    -- just the real intro prose, for every row with a LeetCode-source match.
+    examples JSONB NOT NULL DEFAULT '[]'::jsonb,
+    constraints JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
