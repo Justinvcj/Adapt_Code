@@ -77,6 +77,12 @@ updated in the same change to read `problems` via the service_role client
 instead of the user-JWT one, since the dropped policy was the only thing
 that let the user-JWT client read this table at all.
 
+## Applied 2026-12-14
+
+| # | File | What it does |
+|---|---|---|
+| 1 | `2026_12_14_add_problem_examples_constraints.sql` | Adds `examples jsonb`/`constraints jsonb` (both `not null default '[]'`) to `problems`. Found via a live browser pass: the original catalog ingestion only ever copied the scraper's flat `description` field, silently dropping its separate `examples`/`constraints` arrays — every affected problem's description read as intro prose followed by bare "Example 1:"/"Example 2:"/"Constraints:" headers with nothing under them, and the frontend's Constraints section always rendered empty. Backfilled for all 442 of 473 rows that have a byte-identical match in `problems_db/final_problems_db.json` via `backend/scripts/backfill_problem_examples.py` (the other 31 are hand-authored "basic syntax" problems with no LeetCode source, already correct, left untouched); `description` was rewritten in the same pass to just the real intro text. No backend code change needed — `/api/problems/{id}` already does `select("*")` + `_strip_answer_fields()`, so the new columns flow through automatically. Applied directly to production via the Supabase MCP server, verified live (442/442 rows now have non-empty `examples`/`constraints`). |
+
 ## Files in this repo that were never applied to production as written
 
 - **`backend/clean_schema.sql`** — a "wipe and recreate" script (drops 8
