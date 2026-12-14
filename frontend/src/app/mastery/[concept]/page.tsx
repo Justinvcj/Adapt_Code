@@ -5,7 +5,6 @@ import { Play, ChevronRight, Lock } from 'lucide-react';
 import Navbar from '@/components/adapt/Navbar';
 import Footer from '@/components/adapt/Footer';
 import { CONCEPT_BY_ID, type ConceptId } from '@/data/concepts';
-import { PROBLEMS } from '@/components/adapt/data';
 import { PROBLEM_LIST, PROBLEMS_BY_CONCEPT } from '@/data/problems';
 import toast from 'react-hot-toast';
 import { useLiveMastery } from '@/lib/live-data';
@@ -57,28 +56,51 @@ export default function ConceptMasteryPage() {
   // use it so newly-seeded problems show up without a frontend redeploy; else
   // fall back to the static PROBLEM_LIST so the catalogue is never empty.
   const conceptSlugs = new Set(PROBLEMS_BY_CONCEPT[concept.id] ?? []);
+  // `st` ("solved"/"attempted"/"") isn't wired to real per-problem solve
+  // status yet for live data -- always "" here -- but is typed as the full
+  // union (not narrowed to the `""` literal) since the table below legitimately
+  // checks for 'solved'/'attempted' and may be wired up later.
+  type Status = '' | 'solved' | 'attempted';
   const inConcept = livePids
     ? livePids.map((p, i) => ({
         id: 10_000 + i,
         title: p.title,
         diff: (p.difficulty_level.charAt(0).toUpperCase() + p.difficulty_level.slice(1)) as 'Easy' | 'Medium' | 'Hard',
         acc: typeof p.acceptance === 'number' ? Math.round(p.acceptance * 100) : -1,
-        st: '' as const,
+        st: '' as Status,
         _real: true,
         _slug: p.id,
       }))
     : PROBLEM_LIST
         .filter((p) => conceptSlugs.has(p.slug))
-        .map((p) => ({ id: p.id, title: p.title, diff: p.difficulty, acc: p.acceptance, st: '' as const, _real: true, _slug: p.slug }));
-  const seed = concept.id.length;
-  const filler = PROBLEMS
-    .map((p, i) => ({ ...p, _o: ((i + seed) * 2654435761) >>> 0, _real: false as const, _slug: undefined as string | undefined }))
-    .sort((a, b) => a._o - b._o)
-    .slice(0, Math.max(0, 18 - inConcept.length))
-    .map(({ _o, ...p }) => p);
-  const scoped = [...inConcept, ...filler];
+        .map((p) => ({ id: p.id, title: p.title, diff: p.difficulty, acc: p.acceptance, st: '' as Status, _real: true, _slug: p.slug }));
+  // No more padding the table with unrelated random problems to hit a fixed
+  // row count (found 2026-12-14: with the real 473-problem catalog live, a
+  // concept with under 18 real problems -- e.g. basic_syntax has 17 -- was
+  // getting padded with totally unrelated problems like "Merge Intervals"
+  // under the heading "Problems in Basic Syntax". `scoped` is now just the
+  // real list; a short concept shows fewer than 18 rows, honestly.
+  const scoped = inConcept;
 
-  const total = concept.problems.easy + concept.problems.medium + concept.problems.hard;
+  // Difficulty breakdown and the "Solved X / Y" denominator used to come
+  // from `concept.problems`, a hardcoded table that was never updated after
+  // the real 473-problem catalog replaced the early mock data -- e.g. it
+  // claimed basic_syntax has 24 problems, all Easy, when the live catalog
+  // actually has 17 across Easy/Medium/Hard. Compute real counts from
+  // `inConcept` (live data) when available; fall back to the static table
+  // only when the backend is unreachable, same fallback policy as above.
+  const difficulty = livePids
+    ? inConcept.reduce(
+        (acc, p) => {
+          if (p.diff === 'Easy') acc.easy += 1;
+          else if (p.diff === 'Medium') acc.medium += 1;
+          else acc.hard += 1;
+          return acc;
+        },
+        { easy: 0, medium: 0, hard: 0 },
+      )
+    : concept.problems;
+  const total = livePids ? inConcept.length : concept.problems.easy + concept.problems.medium + concept.problems.hard;
 
   return (
     <>
@@ -103,7 +125,7 @@ export default function ConceptMasteryPage() {
               <div className="cm-hero-stats">
                 <div><span>Mastery</span><b style={{ color: 'var(--accent)' }}>{Math.round(m.mastery * 100)}%</b></div>
                 <div><span>Solved</span><b>{m.solved} / {total}</b></div>
-                <div><span>Difficulty</span><b>{concept.problems.easy}E · {concept.problems.medium}M · {concept.problems.hard}H</b></div>
+                <div><span>Difficulty</span><b>{difficulty.easy}E · {difficulty.medium}M · {difficulty.hard}H</b></div>
                 <div><span>State</span><b style={{ color: m.unlocked ? 'var(--solved)' : 'var(--tx-3)' }}>{m.unlocked ? 'Unlocked' : 'Locked'}</b></div>
               </div>
             </div>
