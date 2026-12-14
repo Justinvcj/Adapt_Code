@@ -3877,7 +3877,13 @@ mobile-width pass weren't covered — but every surface actually driven in a
 real browser this session had at least one real, previously-undetected
 bug, which says something about how much API-level QA alone misses.
 
-**Last narrated commit:** `dbbc8bc` (2026-12-14, see "Dec 14 — a real
+**Last narrated commit:** `d7e3824` (2026-12-14, see "Dec 14 (continued) —
+'go berserk': a full UI sweep finds six more real bugs" above: fake filler
+problems + stale difficulty counts on short concepts, a broken GitHub OAuth
+button, a 100%-fake weekly activity chart, a Hints panel that never read
+real hint data, and a responsive layout that clipped content at 768-1000px
+widths — all fixed, deployed, and live-verified). The prior narrated
+commit, `dbbc8bc` (2026-12-14, see "Dec 14 — a real
 browser pass finds two frontend bugs and a catalog-wide content bug no
 prior QA pass could have caught" above: the editor-sync fix, the honest
 autosave labels, and the 442-row description/examples/constraints backfill,
