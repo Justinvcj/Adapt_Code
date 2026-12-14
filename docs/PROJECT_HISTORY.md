@@ -3772,7 +3772,12 @@ ever exercise. A periodic real-browser click-through, not just API-level
 QA scripts, caught three bugs in one sitting that had apparently been live
 for a long time.
 
-**Last narrated commit:** `e864017` (2026-12-12, see "Dec 12
+**Last narrated commit:** `dbbc8bc` (2026-12-14, see "Dec 14 — a real
+browser pass finds two frontend bugs and a catalog-wide content bug no
+prior QA pass could have caught" above: the editor-sync fix, the honest
+autosave labels, and the 442-row description/examples/constraints backfill,
+all deployed and live-verified). The prior narrated commit, `e864017`
+(2026-12-12, see "Dec 12
 (Piston load test, mixed)" above: a mixed Python/Java load test found that
 a global concurrency cap alone undersold the real latency cost of mixing
 the two — Java compiles were dragging Python's own latency up too — fixed
