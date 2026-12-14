@@ -3669,6 +3669,109 @@ an algorithm or schema changes. Small bug fixes that don't change *how the syste
 works or why* don't need an entry here; this is the "why and how," not a changelog
 (git log already is the changelog).
 
+### Dec 14 — a real browser pass finds two frontend bugs and a catalog-wide content bug no prior QA pass could have caught
+
+Asked directly "is this a complete, working product" after the Piston
+tuning work, rather than answering from docs, actually drove the deployed
+site end to end in the browser pane: signed up, landed on the Today page,
+opened a recommended problem, and inspected the editor and description.
+Found three real, previously-undiscovered bugs, all now fixed, deployed,
+and live-verified:
+
+1. **The code editor was stuck empty or stale on every first page load.**
+   `frontend/src/app/(app)/problem/[id]/page.tsx`'s `code` state is
+   initialized once, synchronously, from `starter(lang)` evaluated against
+   whatever `problem` is at that instant (either the tiny static
+   offline-fallback entry, or `undefined`) — the real backend problem
+   always arrives later, asynchronously, via a separate fetch effect. The
+   *only* effect that ever repopulates `code` was `useEffect(() => {
+   setCode(starter(lang)); }, [lang])` — dependent on the language dropdown
+   alone, never on `problem` itself. So the student-visible editor never
+   caught up once the real starter code arrived: every single problem, on
+   every first visit, showed either a blank editor or the wrong
+   (fallback-only) starter code, recoverable only by manually switching the
+   language dropdown or clicking "Reset to starter code". This is about as
+   severe as a bug gets for a coding-practice product, and every prior QA
+   pass this project has done (catalog grading correctness, live
+   submission passes, Java/Python load tests) tested *grading*, never a
+   cold page load with dev tools closed — so nothing before this had a
+   reason to catch it. Fixed by also depending on `problem` in that effect.
+
+2. **The "Restored from local" / "Autosaved" editor status labels were pure
+   fiction.** Neither string was backed by any actual `localStorage`
+   read/write anywhere in the file — they were hardcoded JSX text. A
+   student who navigated away and back lost whatever they'd typed, while
+   the UI calmly claimed it had been saved. Implemented real per-problem,
+   per-language draft persistence (`adaptcode.draft.<slug>.<lang>`,
+   debounced 500ms writes, cleared on "Reset to starter code"), and made
+   the label conditional on whether a draft was actually found on load.
+   Verified all three paths live: fresh load shows "Starter code", typing
+   then reloading shows "Restored from local" with the typed text intact,
+   and Reset clears the draft and flips the label back.
+
+   Both committed together in `6f0a81d`, deployed via Vercel's auto-deploy
+   on push to `main`, live-verified on `adapt-code.vercel.app` immediately
+   after.
+
+3. **442 of 473 problems' descriptions were missing their actual
+   constraints, with the example headers visibly detached from their own
+   content** — e.g. "Smallest Even Multiple" rendered as "Example 1:
+   Example 2: Constraints: Input: n = 5 Output: 10 Explanation: ..." with
+   an empty "Constraints" heading and nothing under it. Traced to the
+   source: `problems_db/final_problems_db.json` (the original LeetCode
+   scrape used for the Nov catalog build) stores `description`, `examples`,
+   and `constraints` as three separate, well-structured fields per problem
+   — but whatever ingestion script originally populated
+   `public.problems` only ever copied the flat `description` string
+   (itself just intro prose followed by bare "Example N:"/"Constraints:"
+   section-header text, by design of that scraper — the real content lives
+   in the sibling fields) and silently dropped `examples`/`constraints`
+   entirely. Confirmed exactly 442/473 live rows byte-match a source-JSON
+   title (the other 31 are hand-authored "basic syntax" problems with no
+   LeetCode source and already-correct, example-free descriptions — left
+   untouched). No prior QA pass caught this because every one of them
+   checked grading correctness (starter code matching function signatures,
+   test cases passing), never whether the problem statement shown to a
+   student was actually readable.
+
+   Fixed with a new migration,
+   `2026_12_14_add_problem_examples_constraints.sql` (adds `examples
+   jsonb`/`constraints jsonb`, both `not null default '[]'`), and
+   `backend/scripts/backfill_problem_examples.py`, which for each of the
+   442 matched rows: parses the scraper's `example_text` blobs
+   ("Input: ...\nOutput: ...\nExplanation: ...") into separate
+   `{input, output, explanation}` fields via regex, copies `constraints`
+   across verbatim, and rewrites `description` to just the real intro
+   prose (cutting at the first "Example 1:" marker). Verified the parser
+   against all 1106 examples across the 442 live rows before writing
+   anything — zero parse failures (the handful of colon-less
+   "Input\n...\nOutput\n..." design-pattern-class formats that broke the
+   regex only exist in the 45 source rows that aren't part of this
+   catalog at all, confirmed by title lookup). No backend API change
+   needed: `/api/problems/{id}` already does `select("*")` +
+   `_strip_answer_fields()`, so the new columns flow straight through.
+   Frontend (`adaptBackendProblem()`) updated to prefer the real backend
+   `examples`/`constraints` over the tiny static fallback, and the
+   "Constraints" heading no longer renders at all when a problem genuinely
+   has none (the 31 basic-syntax rows). Migration applied directly via the
+   Supabase MCP server; backfill run twice (the first run predated the
+   migration and cleanly no-op'd with a schema-cache error on every row,
+   confirming nothing was written before the columns existed; the second
+   run after the migration updated all 442/442 rows with zero errors).
+   Committed in `59ea79a`, deployed via Vercel, live-verified on two
+   problems (one with a single short example, one "Hard" dynamic-programming
+   problem with a multi-paragraph example) plus a full submit round-trip to
+   confirm grading was unaffected by the schema/data change.
+
+All three fixes are live in production as of this entry. Lesson for the
+backlog: this project's QA discipline (live-verify passes, load tests,
+catalog-wide grading sweeps) was thorough on *correctness of grading* but
+had a blind spot around *basic UI functionality on a cold load* and
+*content completeness* — neither of which a grading-focused script would
+ever exercise. A periodic real-browser click-through, not just API-level
+QA scripts, caught three bugs in one sitting that had apparently been live
+for a long time.
+
 **Last narrated commit:** `e864017` (2026-12-12, see "Dec 12
 (Piston load test, mixed)" above: a mixed Python/Java load test found that
 a global concurrency cap alone undersold the real latency cost of mixing
