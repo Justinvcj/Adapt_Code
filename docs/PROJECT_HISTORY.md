@@ -4377,6 +4377,70 @@ nonexistent route to confirm the service doesn't crash on an error path
 — all clean, no startup crash (the exact failure mode of the Dec 9
 incident). Commit `b332e3d`.
 
+### Dec 15 (@sentry/nextjs major bump) — closing the last held security PR, found two real API renames
+
+Direct follow-up to the Next.js 14→15 upgrade earlier the same day, which
+unblocked this: `@sentry/nextjs` was pinned to `^8.47.0`, carrying a
+high-severity CVE (`npm audit`'s range: `8.0.0-alpha.2 - 10.39.0`, fixed
+at `11.27.0`). Bumped straight to `11.27.0` (skipping 9/10 — no reason to
+stop at an intermediate major when the target is already known-good) and
+read `@sentry/core`'s own `BuildTimeOptionsBase` type definitions rather
+than guessing at the migration, since this project has been burned once
+before (2026-12-09) by assuming a dependency's API hadn't moved.
+
+Found two real breaking changes, both silent at the TypeScript level
+(neither is a type error — an unknown key in an object literal passed to
+a loosely-typed options bag doesn't get flagged without excess-property-
+check context, so these would have been invisible until Sentry's own
+build-time logger printed a runtime warning, or just silently no-op'd
+forever):
+
+1. `next.config.mjs`'s `withSentryConfig()` call used two options that no
+   longer exist as flat top-level keys in v9+: `hideSourceMaps` and
+   `disableLogger`. Replaced with their actual current homes —
+   `sourcemaps: { deleteSourcemapsAfterUpload: true }` and
+   `bundleSizeOptimizations: { excludeDebugStatements: true }` — confirmed
+   by reading the real installed package's `.d.ts` files, not assumed from
+   memory or an LLM's training-data guess at Sentry's API surface.
+2. `sentry.client.config.ts` is deprecated in v11: Sentry's own webpack
+   config step logs `DEPRECATION WARNING: ... rename ... When using
+   Turbopack [it] will no longer work`. Renamed to `instrumentation-client.ts`
+   (same content), Next.js's own built-in client-instrumentation file
+   convention, which has neither problem.
+
+Verified: `npx tsc --noEmit` clean (this specifically validates every
+`Sentry.init()` call across `sentry.client.config.ts`/`sentry.server.config.ts`/
+`sentry.edge.config.ts`, the `Sentry.captureException(error)` call in
+`src/app/error.tsx` — this app's actual production crash-reporting path —
+and the new `withSentryConfig` options, against the real v11.27.0 type
+definitions), `npm run build` succeeds producing all 18 routes, and a
+local dev pass showed zero new console errors (no DSN is configured
+locally, so `Sentry.init()` correctly never runs there, matching the
+by-design no-op-when-unset behavior this app has relied on since it
+first added Sentry).
+
+Deployed (commit `dc28389`) and re-verified live on production: zero
+Vercel runtime errors in the 15 minutes following deploy, a clean
+console on `/login`, a real sign-in succeeding, and direct confirmation
+via `window.__SENTRY__['11.27.0']` that the v11 SDK genuinely initializes
+with a real DSN in production (the versioned global carrier object
+exists, which a failed `Sentry.init()` would not produce). One honest
+gap: synthetic errors thrown via injected `setTimeout()` calls fired as
+real `window` error events (confirmed via a manual listener) but did not
+produce an observable Sentry ingest request — this is very likely because
+Sentry's browser `GlobalHandlers` integration and this app's actual crash
+path (`error.tsx`'s render-boundary `captureException` call) are
+different code paths, and a synthetic timer-based throw doesn't exercise
+either the same way a real render-time crash would; deliberately did not
+force an actual visible production error just to prove event delivery.
+Net confidence: the code-level API surface is proven correct (the part
+that caused the 2026-12-09 incident was exactly this kind of silent
+breaking change going undetected), the SDK demonstrably initializes
+live, and nothing regressed — but full event-delivery proof would need
+either real Sentry dashboard access (not available this session) or a
+deliberate real production error, which wasn't worth the trade-off for
+this verification pass.
+
 **Last narrated commit:** `14e0eae` (2026-12-15, see "Dec 15 (Next.js 14 →
 15 upgrade)" above: the critical-CVE Next.js migration, deployed and
 live-verified same day). The prior narrated commit, `570e116` (2026-12-15,
