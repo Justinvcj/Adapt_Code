@@ -4034,7 +4034,11 @@ Deployed across three more production Vercel builds (`0027ae0`, `bdda22c`,
 respectively) plus the one Cloud Run revision above, all confirmed
 `READY`/live before this entry was written.
 
-**Last narrated commit:** `7f4ecd8` (2026-12-14/15, see "Dec 14/15
+**Last narrated commit:** `af089b7` (2026-12-15, see "Dec 15 — 'keep going'
+again" above: the real `/api/history` 500, the bookmark-state fix, the
+self-inflicted editor-collapse regression and its fix, and the profile
+page's new auth gate — all deployed and live-verified). The prior
+narrated commit, `7f4ecd8` (2026-12-14/15, see "Dec 14/15
 (continued) — 'keep going': search palette and two dead Settings toggles,
 plus a verification pass" above: the search-modal fix, the two dead
 Settings toggles, and the mobile/export verification pass, all deployed
