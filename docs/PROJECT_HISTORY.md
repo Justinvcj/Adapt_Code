@@ -4063,7 +4063,11 @@ it, already handled this correctly with `?? '—'`. Matched that pattern.
 Deployed and verified live: a fresh submission on the same problem now
 shows a clean "—" in the Runtime column instead of "undefined ms".
 
-**Last narrated commit:** `af089b7` (2026-12-15, see "Dec 15 — 'keep going'
+**Last narrated commit:** `c9d2dee` (2026-12-15, see "Dec 15 (continued) —
+Java end-to-end, Problem of the Day, and a cosmetic 'undefined ms' bug"
+above: Java/POTD confirmed clean, the undefined-ms Submissions fix
+deployed and live-verified). The prior narrated commit, `af089b7`
+(2026-12-15, see "Dec 15 — 'keep going'
 again" above: the real `/api/history` 500, the bookmark-state fix, the
 self-inflicted editor-collapse regression and its fix, and the profile
 page's new auth gate — all deployed and live-verified). The prior
