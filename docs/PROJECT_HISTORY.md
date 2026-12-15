@@ -4534,7 +4534,11 @@ from the Sentry verification pass. Every change from this entire
 fixes, and everything from the earlier security/dependency and bug-sweep
 passes) is live in production and working together correctly.
 
-**Last narrated commit:** `14e0eae` (2026-12-15, see "Dec 15 (Next.js 14 →
+**Last narrated commit:** `a54364e` (2026-12-15, see "Dec 15 (multi-agent
+close-out)" above: both held Sentry majors, the RLS/index perf fixes, and
+the full final verification pass, all deployed and live-verified
+together). The prior narrated commit, `14e0eae` (2026-12-15, see "Dec 15
+(Next.js 14 →
 15 upgrade)" above: the critical-CVE Next.js migration, deployed and
 live-verified same day). The prior narrated commit, `570e116` (2026-12-15,
 see "Dec 15 (security/
