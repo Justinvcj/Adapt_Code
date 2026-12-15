@@ -3877,6 +3877,66 @@ mobile-width pass weren't covered — but every surface actually driven in a
 real browser this session had at least one real, previously-undetected
 bug, which says something about how much API-level QA alone misses.
 
+### Dec 14/15 (continued) — "keep going": search palette and two dead Settings toggles, plus a verification pass
+
+Told to keep sweeping past the six bugs above. Two more real, previously-
+undiscovered bugs, both fixed and deployed:
+
+1. **The search palette (Ctrl+K) sent almost every result to a dead end.**
+   `SearchModal.tsx` only ever searched the static offline-fallback
+   `PROBLEMS` list and hardcoded every result's link to `href={p.id === 1 ?
+   'two-sum' : 'coming-soon'}` — so searching for literally any of the
+   other 472 real catalog problems (titles that genuinely exist and are
+   practiceable) led to `/problem/coming-soon`'s "Problem Not Available"
+   dead end, regardless of whether the title was actually in the catalog.
+   Confirmed live: searching "Add Two Numbers" surfaced a result that went
+   nowhere, even though the real catalog has a problem by that exact title
+   (a Recursion-concept one, distinct from the classic linked-list
+   version). Wired the modal to the real backend list
+   (`problemsAPI.list()`, the same data source `/problems` already uses)
+   with slugs computed via the same `titleToSlug()` transform the
+   backend's own slug resolution (`_build_slug_map()`) is built from,
+   falling back to the static list + its old two-sum/coming-soon behavior
+   only when the backend is unreachable. Verified: searching "Add Two
+   Numbers" now opens the real problem page with its real description/
+   examples.
+
+2. **Two Settings toggles were dead theater.** The Notifications tab's
+   three checkboxes (`Daily streak reminder`, `Weekly summary`, `Contest
+   reminders`) were plain uncontrolled `<input defaultChecked>` elements
+   with no `onChange` handler at all — unlike every other preference on
+   the page, toggling them did nothing and silently reset to the hardcoded
+   default on every reload. Wired to the existing localStorage-backed
+   `usePrefs()` store for consistent persistence (no email/push backend
+   exists yet, so these still don't trigger a real notification — but the
+   preference itself is now remembered, not discarded). Separately, the
+   Privacy tab's "Public submissions" toggle was worse than inert: grepped
+   the backend for any public-submission concept and found none at all, so
+   it implied a privacy-relevant state (your code becoming visible to
+   others) that could never actually happen either way it sat — removed
+   entirely rather than wired up, unlike the notifications (which at least
+   represent a plausible future feature). Its sibling, "Help improve
+   AdaptCode", got the same persistence fix as the notification toggles.
+   Verified live end to end: toggled "Contest reminders" on, reloaded the
+   page cold, confirmed it was still checked; confirmed "Public
+   submissions" no longer renders at all.
+
+**Verification pass, same session:** before calling the whole sweep done,
+drove through a mobile-width (375×812) pass on the Today page, the problem
+page, and Settings — all three stack and reflow cleanly, no clipping (the
+one rough edge: the problem page's top toolbar needs a horizontal scroll
+to reach "Submit" at this width, which is functional, not broken, so left
+alone) — and exercised "Export my data" on the Privacy tab for real
+(downloaded a genuine export, confirmed the "Export downloaded" toast).
+Deliberately did not exercise "Delete account" against the long-lived test
+account this session has used throughout, since doing so would be
+destructive and irreversible for no verification benefit beyond what
+reading the confirm-by-typing-your-email code path already gave.
+
+Deployed across two more production Vercel builds (`fbe24b8`, `dae5a0f` —
+the search-palette and Settings-toggle fixes respectively), both confirmed
+`READY` on `target: production` before this entry was written.
+
 **Last narrated commit:** `d7e3824` (2026-12-14, see "Dec 14 (continued) —
 'go berserk': a full UI sweep finds six more real bugs" above: fake filler
 problems + stale difficulty counts on short concepts, a broken GitHub OAuth
