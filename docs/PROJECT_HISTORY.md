@@ -4120,7 +4120,11 @@ Two real bugs did turn up, both on the profile page:
 
 Deployed across two more production Vercel builds (`3ec26bd`, `ae053ad`).
 
-**Last narrated commit:** `c9d2dee` (2026-12-15, see "Dec 15 (continued) —
+**Last narrated commit:** `95b08c8` (2026-12-15, see "Dec 15 (continued
+again) — two more real bugs on the profile page, several clean checks"
+above: the submissions-count fix and the Edit Profile pre-fill fix, both
+deployed and live-verified). The prior narrated commit, `c9d2dee`
+(2026-12-15, see "Dec 15 (continued) —
 Java end-to-end, Problem of the Day, and a cosmetic 'undefined ms' bug"
 above: Java/POTD confirmed clean, the undefined-ms Submissions fix
 deployed and live-verified). The prior narrated commit, `af089b7`
