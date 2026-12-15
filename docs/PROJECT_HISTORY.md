@@ -4120,6 +4120,145 @@ Two real bugs did turn up, both on the profile page:
 
 Deployed across two more production Vercel builds (`3ec26bd`, `ae053ad`).
 
+### Dec 15 (security/dependency pass) — register_user hardening, a Forgot Password UX fix, a stale doc correction, a real Next.js CVE finding, and a dependency-bump near-miss caught by testing against the real target
+
+Prompted by being told plainly there are no real users yet, so this was
+the moment to resolve the open security/polish backlog rather than defer
+it. Worked through the open items in CLAUDE.md and the security-backlog
+memory one at a time, verifying each against live state rather than
+trusting what was written down.
+
+**Stale documentation found and corrected:** CLAUDE.md's Dec 10 entry and
+a security-backlog memory both still said the `agent_params` table drop
+was "still open — owner decision pending." It wasn't — `backend/schema.sql`'s
+own header comment shows it was dropped via a direct migration on
+2026-12-12 per the owner's explicit "drop it if it is of no use" call,
+confirmed live via `list_tables` (the table doesn't exist). Both docs
+corrected (commit `9e4c0c0`). Lesson: a backlog note is a point-in-time
+claim, not live state — always re-verify before acting on it or reporting
+it as current.
+
+**`register_user()` defense-in-depth hardening** (migration
+`2026_12_15_register_user_defense_in_depth.sql`, commit `d36e309`): closed
+item 9 from the 2026-11-11 security backlog. The function has no real
+exposure today (anon/authenticated are already REVOKE'd from EXECUTE, and
+the only caller — FastAPI's service_role client — has no `auth.uid()` of
+its own), but added an `auth.uid() IS NOT NULL AND auth.uid() <> p_auth_uid`
+assertion so that if this function is ever exposed to `authenticated` for
+a self-service register path in the future, a caller can't insert a
+`users` row for an identity that isn't their own. A no-op today by
+construction. Applied live and verified: a real `POST /api/auth/register`
+still succeeds and creates the expected `public.users` row.
+
+**"Forgot password?" replaced a raw `window.prompt()` with an inline
+panel** (commit `cb3b966`): the only native, unstyled browser dialog
+anywhere in this app, found during the Dec 15 UI sweep but deliberately
+left as a polish item rather than a bug at the time, since it worked fine
+for real users in a real browser (it only failed in this session's own
+automated test tooling, which doesn't support `prompt()`). Revisited this
+pass and fixed properly: replaced with an inline email field plus
+Send/Cancel buttons using the same form-field styling as the rest of the
+login page, calling the same `resetPasswordForEmail()` underneath.
+Verified live: panel opens, accepts input, and correctly forwards
+Supabase's own response via toast (tested with an `@example.com` address,
+which Supabase legitimately rejects as non-deliverable — confirming the
+error path surfaces Supabase's real message, not a swallowed or generic
+one).
+
+**A real, previously-undiscovered critical vulnerability, found via
+`npm audit --omit=dev` and deliberately NOT fixed this pass:** the
+frontend is pinned to Next.js 14.2.35, which carries multiple critical,
+unauthenticated RCE CVEs (Image Optimization API via AVIF/SVG on
+self-hosted deployments; Windows-hosted RCE) plus many high/moderate DoS,
+SSRF, and cache-poisoning bugs in framework code. 14.x is EOL for new
+security backports — 14.2.35 is already the latest 14.x release on npm,
+confirmed by checking the registry directly — so the only real fix is
+Next 15 or 16, both major version jumps with genuine breaking changes
+(Next 15 made `cookies()`/`headers()`/route `params` always-async, which
+touches every server component in this app). Checked the actual exposure
+before deciding how to treat this: this app never uses `next/image` or
+`<Image>` anywhere (confirmed via grep) and has no `images.remotePatterns`
+configured, so the specific Image Optimization RCEs — the worst findings
+— have no practical attack surface here; Vercel's managed hosting (versus
+a self-hosted `next start`) further narrows exposure for those
+self-hosted-only findings. Real residual exposure: framework-level Server
+Actions DoS/SSRF and middleware-bypass bugs, which apply regardless of
+host. Deliberately not attempted in this pass — a 2-major-version
+framework migration is a large, high-regression-risk undertaking (it would
+mean re-verifying essentially the entire UI this session just finished
+hand-testing) that deserves its own dedicated, carefully-scoped effort,
+not something to rush inside a broader bug/security sweep. Documented in
+the security-backlog memory as the top open item, flagged clearly to the
+owner, needs an explicit go-ahead before starting.
+
+**Dependabot queue triaged** (10 open PRs): 3 safe, low-risk bumps applied
+directly to main (`lucide-react` 1.27.0→1.55.0, `@testing-library/react`
+16.3.2→16.3.3, `postcss` →8.5.29 — the postcss bump specifically clears
+three real CVEs in the direct dependency per `npm audit`), verified via a
+clean `tsc --noEmit` and `npm run build` producing all 18 routes (commit
+`9f1e4c0`). The `httpx` 0.29.0 bump PR was closed as fundamentally
+unmergeable: `supabase` (even at the latest 2.34.1) still constrains its
+own `httpx` dependency to `<0.29`, confirmed by downloading the published
+wheel and reading its metadata directly rather than guessing. The
+`uvicorn` floor-bump PR was closed as moot: the pin was already newer
+(`0.56.0`) than the PR's requested floor (`>=0.54.0`).
+
+**A dependency-bump near-miss, caught only because it was tested against
+the real deployment target instead of a local venv:** `numpy` and
+`supabase` were bumped together. A first attempt used the Dependabot PR's
+exact target, `numpy==2.5.5` — this looked fine in a local Windows venv
+test (which actually also threw an unrelated `OverflowError: cannot
+convert longdouble infinity to integer` on *both* the old pinned 2.2.6
+and the new 2.5.5, proving that specific crash was a pure local-environment
+artifact tied to this dev machine running Python 3.14, not 3.11, and not
+evidence against the bump either way) — but a real `gcloud builds submit`
+against the actual `backend/Dockerfile` (which pins `python:3.11-slim`,
+matching production) failed outright: `ERROR: No matching distribution
+found for numpy==2.5.5`, because numpy 2.5.0+ requires Python >=3.12.
+Dependabot's "latest version" target doesn't account for the project's
+pinned Python version at all. Corrected to the latest 3.11-compatible
+release, `numpy==2.4.6`, paired with `supabase==2.34.1` (which installed
+and built cleanly on its own). Re-ran the real Cloud Build, which
+succeeded and deployed Cloud Run revision `adaptcode-backend-00061-xjw`
+(commit `1afa9a5`). Verified live, not just "container started": a real
+login, a real `/api/mastery` call (numpy-dependent BKT math), and a full
+`/api/submit` round trip (graded Accepted, mastery delta applied
+correctly) all worked cleanly against the new revision. **Lesson,
+recorded in the security-backlog memory**: for any dependency with
+compiled/native extensions (numpy and anything like it), neither a local
+venv on a different OS/Python version NOR trusting a bump tool's "latest"
+target is a trustworthy test by itself — only a real build against the
+actual production base image proves compatibility.
+
+Two further major-version Dependabot PRs (`sentry-sdk` 2.74.0→3.1.0,
+`typescript` 5→7) and one paired minor (`@types/node` →26) were
+deliberately left open with explanatory comments rather than merged or
+silently ignored: sentry-sdk because of the exact class of incident that
+already happened once on this project (an unpinned floor resolved a
+release that removed `init()` kwargs and crashed every new Cloud Run
+revision — see the Dec 9 entries above) means a major bump needs the same
+real-Cloud-Build treatment given to numpy/supabase above, as its own
+deliberate step; TypeScript 7 because it is not a routine version bump but
+a different toolchain generation entirely (the Go-based native compiler
+rewrite, with its own major-version renumbering), which this project's
+`package.json` doesn't even currently allow (`"typescript": "^5"`) without
+a deliberate decision to migrate.
+
+**Also reconciled against live state this pass**: Cloudflare Turnstile
+CAPTCHA is wired correctly in code (`backend/app/services/turnstile.py`,
+`frontend/src/components/Turnstile.tsx`) but confirmed OFF in production
+— no `NEXT_PUBLIC_TURNSTILE_SITE_KEY` is set in Vercel's env listing, so
+every verification call is the designed no-op. Cloudflare WAF/DNS was
+never actually set up (a ~15 min task flagged back on 2026-11-11, still
+not done). Both require the owner to create external accounts/configs
+(a Cloudflare account and Turnstile widget) that aren't reachable through
+existing tool access — flagged clearly as owner action items rather than
+silently left as an ambiguous "open" bullet.
+
+Full triage recorded in the security-backlog memory
+(`security_backlog_2026-11-11.md`) for future reference, since it's
+checked whenever auth/CORS/dependency work touches this project again.
+
 **Last narrated commit:** `95b08c8` (2026-12-15, see "Dec 15 (continued
 again) — two more real bugs on the profile page, several clean checks"
 above: the submissions-count fix and the Edit Profile pre-fill fix, both
