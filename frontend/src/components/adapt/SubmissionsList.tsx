@@ -56,7 +56,13 @@ export default function SubmissionsList({ submissions }: { submissions: Submissi
                 <td style={{ color, fontWeight: 600 }}>{s.verdict}</td>
                 <td style={{ color: 'var(--tx-2)' }}>{s.language}</td>
                 <td style={{ color: 'var(--tx-2)', fontVariantNumeric: 'tabular-nums' }}>
-                  {s.runtime_ms !== null ? `${s.runtime_ms} ms` : '—'}
+                  {/* `!== null` (not `== null`) let a genuinely-absent
+                      (undefined, not null) runtime_ms from the backend
+                      through to the template literal, rendering the
+                      literal string "undefined ms" -- ExplanationPanel.tsx
+                      right next to this already handles the same field
+                      correctly with `?? '—'`; matched that here. */}
+                  {s.runtime_ms ?? '—'}{s.runtime_ms != null ? ' ms' : ''}
                 </td>
                 <td>
                   {s.hints.length === 0 ? (
