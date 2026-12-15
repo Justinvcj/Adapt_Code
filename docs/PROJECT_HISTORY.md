@@ -4063,6 +4063,63 @@ it, already handled this correctly with `?? '—'`. Matched that pattern.
 Deployed and verified live: a fresh submission on the same problem now
 shows a clean "—" in the Runtime column instead of "undefined ms".
 
+### Dec 15 (continued again) — two more real bugs on the profile page, several clean checks
+
+Kept going into the remaining corners: Run (visible-testcase dry run,
+distinct from Submit), "Give me something easier," Copy code/Copy link,
+Google OAuth's redirect, "Open a random problem," and the Edit Profile
+modal. Most of these checked out clean — Run correctly grades against
+only the visible test cases and reports pass/fail per case; "Give me
+something easier" correctly steps back to an easier concept; Copy
+code/Copy link both fire their real clipboard write and confirmation
+toast; Google OAuth's button correctly redirects to a real
+`accounts.google.com` consent screen with proper parameters (confirming it
+is genuinely configured, unlike the already-removed GitHub button); "Open
+a random problem" opens a real catalog problem with real starter code.
+"Forgot password?" uses a raw `window.prompt()` for the email, which
+doesn't function in this automated environment at all (confirmed via a
+thrown `prompt() is not supported` exception) — but that's a sandbox
+limitation, not a real bug: a real browser fully supports `prompt()`, so
+real users aren't affected. Worth flagging as a design inconsistency,
+though (every other interaction in this app uses a custom-styled modal or
+toast; this is the only raw native browser dialog) — left alone as polish,
+not a defect, since fixing it means building a new small modal, not a bug
+fix.
+
+Two real bugs did turn up, both on the profile page:
+
+1. **"X submissions in the last year" showed the solved count, not the
+   submission count.** The heading was bound to `totalSolved` (lifetime
+   problems *solved*) — the same variable the "Solved" stat card and the
+   donut caption a few lines down correctly use for their own purpose, but
+   wrong for a heading specifically about submissions in a time window.
+   Confirmed via direct SQL: an account with 7 real `session_events`
+   (submissions) showed "1 submission" because only 1 of those 7 was ever
+   `Accepted`. Fixed by summing the heatmap's own entries (already the
+   real last-year per-day submission-activity count this heading claims to
+   show) instead, falling back to `totalSolved` only when the heatmap
+   itself isn't live. Verified live: now correctly reads "7 submissions in
+   the last year" for the same account.
+
+2. **The Edit Profile modal always opened with blank Display
+   name/Handle fields.** Those inputs were bound directly to
+   `profile.name`/`profile.display_name` — an optional, localStorage-only
+   override layer (`profile-store.ts`) that's intentionally empty until a
+   user customizes it — instead of the same effective
+   `displayName`/`handle` the page itself already computes with a fallback
+   chain onto the real signed-in account. A user who'd never touched this
+   modal before saw blank fields for their own name and handle (clearly
+   populated everywhere else on the same page), and hitting Save without
+   retyping them hit a "Name is required" validation error — real friction
+   for someone who just wanted to add a bio or a GitHub link. Fixed by
+   passing the page's own computed fallback values into the modal as
+   defaults, used only when there's no local override yet (a user who
+   already set a custom name is unaffected). Verified live: the modal now
+   opens pre-filled with the real account's display name and handle, and
+   saving a bio-only edit doesn't lose them.
+
+Deployed across two more production Vercel builds (`3ec26bd`, `ae053ad`).
+
 **Last narrated commit:** `c9d2dee` (2026-12-15, see "Dec 15 (continued) —
 Java end-to-end, Problem of the Day, and a cosmetic 'undefined ms' bug"
 above: Java/POTD confirmed clean, the undefined-ms Submissions fix
