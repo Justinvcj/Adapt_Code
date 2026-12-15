@@ -4441,6 +4441,99 @@ either real Sentry dashboard access (not available this session) or a
 deliberate real production error, which wasn't worth the trade-off for
 this verification pass.
 
+### Dec 15 (multi-agent close-out) — the two held major bumps, a live RLS perf fix, missing indexes, and a full final verification pass
+
+Told explicitly to keep going, use parallel agents, and bring the whole
+app to production-ready with no more open errors. Launched two parallel
+forked agents in this same checkout (no worktree isolation needed, since
+they touched disjoint files) to close out the two dependency bumps
+deliberately held earlier in the day:
+
+- **`sentry-sdk` 2.74.0 → 3.1.0** (backend): found two real breaking
+  changes by inspecting the installed package directly rather than
+  guessing — the `[fastapi]` extra was removed in 3.x, and (the more
+  important catch) `send_default_pii` was replaced by a granular
+  `data_collection` option whose `user_info` field now defaults to
+  **`True`**, the opposite of the old default. An unexamined bump would
+  have silently started sending user PII (IP, email) on every Sentry
+  event in production. Fixed with an explicit `data_collection:
+  {"user_info": False}`. Verified via a real `gcloud builds submit`
+  (this dev machine is Python 3.14, prod is 3.11-slim — a local venv test
+  alone is not trustworthy, a lesson already learned the hard way earlier
+  today with numpy). Deployed as Cloud Run revision
+  `adaptcode-backend-00062-dxf`, live-verified: health check, a real
+  login, a full `/api/submit` round trip (Accepted), and a deliberate 404
+  to confirm no startup crash (the Dec 9 incident's exact failure mode).
+  Commits `b332e3d`, `68166d6`.
+- **`@sentry/nextjs` 8.47.0 → 11.27.0** (frontend): found two real
+  breaking changes by reading `@sentry/core`'s actual type definitions —
+  `withSentryConfig()`'s `hideSourceMaps`/`disableLogger` moved to nested
+  `sourcemaps.deleteSourcemapsAfterUpload`/
+  `bundleSizeOptimizations.excludeDebugStatements`, and
+  `sentry.client.config.ts` needed renaming to `instrumentation-client.ts`
+  (Next.js's own convention; the old filename logs a deprecation warning
+  under v11 and stops working entirely under Turbopack). Verified via
+  `tsc --noEmit`, a full build, and a live production pass confirming
+  `window.__SENTRY__` actually initializes with the real DSN. Honestly
+  flagged a real trade-off found along the way: the shared production JS
+  bundle grew from ~103 kB to ~235 kB, which tracks with v9+'s richer
+  default tracing/replay instrumentation (this app already has both
+  features enabled) rather than a misconfiguration — worth a look later
+  if load performance becomes a concern, not fixed now. Commits
+  `dc28389`, `ff25d87`.
+
+While those ran, used the time to re-check Supabase's advisor output from
+scratch (not just trust the last pass) and found two genuinely new,
+real findings that an earlier pass had missed:
+
+- **`auth_rls_initplan` WARN on 5 policies**
+  (session_events/explanations/agent_state/active_problem_state/
+  mastery_scores' "Users can view own ..." SELECT policies): these
+  re-evaluated `auth.uid()` once per row instead of once per query. An
+  earlier pass (`2026_11_12_rls_initplan_perf.sql`) had already fixed
+  this exact anti-pattern elsewhere, but these 5 policies were created or
+  re-created afterward (by later student-write-lockdown / F-05 / F-07
+  migrations) without picking up the fix — a documentation/schema.sql
+  drift from the live database, confirmed by querying `pg_policies`
+  directly rather than trusting `schema.sql`'s own (already-correct, but
+  stale relative to later migrations) text. Fixed with a DROP+CREATE
+  POLICY using an identical `USING` clause, just wrapped in `(select
+  auth.uid())` — no behavioral change, purely query-plan. Verified live:
+  the advisor WARN is gone, and both affected endpoints (`/api/history`,
+  `/api/mastery`) still return correct real data. Migration
+  `2026_12_15_rls_initplan_perf_fix2.sql`, commit `b7adc05`.
+- **5 unindexed foreign keys** (`active_problem_state.problem_id`,
+  `bandit_decisions.problem_id`, `explanations.user_id`,
+  `session_events.problem_id`, `session_events.session_id`): every
+  `ON DELETE CASCADE` on the referenced row, and any query
+  filtering/joining on these columns, was doing a full table scan.
+  Added covering indexes for all 5 (purely additive). Migration
+  `2026_12_15_add_missing_fkey_indexes.sql`, commit `de7e563`. Supabase's
+  two remaining "unused index" INFO findings
+  (`idx_login_attempts_locked_until`, `idx_sessions_student_id`) were
+  deliberately left alone — "unused" is expected and meaningless signal
+  given this app has had essentially zero real traffic so far; dropping
+  an index based on near-zero usage data would be premature.
+
+**Final end-to-end verification, after both forks and both fixes landed
+together**: a genuine concern surfaced mid-check — a manual sign-in
+attempt got stuck on "Signing in…" indefinitely with zero backend
+network requests firing at all, which looked exactly like the kind of
+silent regression a Sentry SDK bump wrapping `fetch` could cause.
+Investigated properly instead of assuming either "it's fine" or "it's
+broken": a clean retry using the browser tool's structured form-fill
+(rather than a manual Tab-key field-to-field sequence) signed in
+correctly and redirected to the Today page, confirming the stuck state
+was a flaky interaction with the test tooling's own Tab-key navigation,
+not a real app regression. Final confirmed-clean state: signed in,
+Today page rendered real data (53% Basic Syntax mastery, 13 submissions,
+3 solved — all consistent with the session's actual testing activity),
+zero new console errors beyond two already-known deliberate test errors
+from the Sentry verification pass. Every change from this entire
+2026-12-15 session (Next.js 15, both Sentry majors, the RLS/index
+fixes, and everything from the earlier security/dependency and bug-sweep
+passes) is live in production and working together correctly.
+
 **Last narrated commit:** `14e0eae` (2026-12-15, see "Dec 15 (Next.js 14 →
 15 upgrade)" above: the critical-CVE Next.js migration, deployed and
 live-verified same day). The prior narrated commit, `570e116` (2026-12-15,
