@@ -18,7 +18,7 @@
     "@supabase/supabase-js": "^2.117.2",
     "framer-motion": "^13.1.0",
     "gsap": "^3.15.0",
-    "lucide-react": "^1.27.0",
+    "lucide-react": "^1.55.0",
     "motion": "^13.1.1",
     "next": "14.2.35",
     "ogl": "^1.0.11",
@@ -32,7 +32,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.0",
     "@testing-library/jest-dom": "^7.0.1",
-    "@testing-library/react": "^16.3.2",
+    "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.5",
     "@types/jest": "^30.0.0",
     "@types/node": "^20",
@@ -42,7 +42,7 @@
     "eslint-config-next": "14.2.3",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
-    "postcss": "^8",
+    "postcss": "^8.5.29",
     "tailwindcss": "^3.4.1",
     "ts-node": "^10.9.2",
     "typescript": "^5"
