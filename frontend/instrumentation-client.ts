@@ -1,5 +1,12 @@
 // Sentry browser init. No-op when NEXT_PUBLIC_SENTRY_DSN is unset — so dev,
 // previews, and a mis-configured prod still boot cleanly without crashing.
+//
+// Renamed from sentry.client.config.ts (2026-12-15, @sentry/nextjs 8->11
+// bump): @sentry/nextjs 11's webpack config logs a deprecation warning for
+// the old filename and says it stops working entirely under Turbopack.
+// instrumentation-client.ts is Next.js's own file convention (auto-loaded
+// client-side before hydration, no registration needed) -- same effect,
+// no deprecation warning, and Turbopack-safe if this project ever adopts it.
 import * as Sentry from '@sentry/nextjs';
 
 const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;

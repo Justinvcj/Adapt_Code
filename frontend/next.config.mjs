@@ -102,8 +102,15 @@ if (process.env.SENTRY_DSN || process.env.NEXT_PUBLIC_SENTRY_DSN) {
       project: process.env.SENTRY_PROJECT,
       silent: !process.env.CI,
       widenClientFileUpload: true,
-      hideSourceMaps: true,
-      disableLogger: true,
+      // `hideSourceMaps`/`disableLogger` were top-level options pre-v9;
+      // @sentry/nextjs 11 (bumped 2026-12-15) nests their replacements
+      // under `sourcemaps`/`bundleSizeOptimizations` instead -- confirmed
+      // via @sentry/core's own BuildTimeOptionsBase type definitions, not
+      // guessed, since the old flat names now silently no-op (TypeScript
+      // doesn't catch unknown object-literal keys without excess-property
+      // checking context, so this would have failed silently, not loudly).
+      sourcemaps: { deleteSourcemapsAfterUpload: true },
+      bundleSizeOptimizations: { excludeDebugStatements: true },
     });
   } catch {
     // Sentry not installed yet — keep the base config.
