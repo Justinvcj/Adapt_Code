@@ -38,11 +38,43 @@ function LoginPageInner() {
   // the two cases apart from here, so we gate the home redirect on the auth
   // context's status and show a "check your inbox" screen otherwise.
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
+  // "Forgot password?" previously used window.prompt() for the email --
+  // the only raw native browser dialog anywhere in this app, inconsistent
+  // with every other custom-styled interaction (modals, toasts). Replaced
+  // with an inline panel using the same form field styling as the rest of
+  // this page. Found 2026-12-15.
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetSending, setResetSending] = useState(false);
   // Cloudflare Turnstile token. Only set when the widget solves successfully.
   // When the widget isn't enabled (NEXT_PUBLIC_TURNSTILE_SITE_KEY unset) the
   // signup form submits with an empty token and the backend no-ops.
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const done = (msg: string) => { toast.success(msg); router.push(nextPath); };
+
+  const sendResetLink = async (email: string) => {
+    if (!SUPABASE_BROWSER_ENABLED) {
+      toast.error('Password reset needs Supabase to be configured.');
+      return;
+    }
+    const sb = getSupabaseBrowser();
+    if (!sb) {
+      toast.error('Password reset is not available.');
+      return;
+    }
+    setResetSending(true);
+    try {
+      const { error } = await sb.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/auth/reset`,
+      });
+      if (error) toast.error(error.message);
+      else {
+        toast.success('Reset link sent — check your inbox.');
+        setForgotMode(false);
+      }
+    } finally {
+      setResetSending(false);
+    }
+  };
 
   const copy = mode === 'signin'
     ? { h: 'Welcome back', sub: 'Pick up where you left off.' }
@@ -205,28 +237,50 @@ function LoginPageInner() {
             {mode === 'signup' && TURNSTILE_ENABLED && (
               <Turnstile onToken={setTurnstileToken} />
             )}
-            {mode === 'signin' && (
+            {mode === 'signin' && !forgotMode && (
               <div className="l-row">
-                <a
-                  onClick={async () => {
-                    const email = prompt('Email for the password-reset link:');
-                    if (!email) return;
-                    if (!SUPABASE_BROWSER_ENABLED) {
-                      toast.error('Password reset needs Supabase to be configured.');
-                      return;
-                    }
-                    const sb = getSupabaseBrowser();
-                    if (!sb) {
-                      toast.error('Password reset is not available.');
-                      return;
-                    }
-                    const { error } = await sb.auth.resetPasswordForEmail(email.trim(), {
-                      redirectTo: `${window.location.origin}/auth/reset`,
-                    });
-                    if (error) toast.error(error.message);
-                    else toast.success('Reset link sent — check your inbox.');
+                <a onClick={() => setForgotMode(true)}>Forgot password?</a>
+              </div>
+            )}
+            {mode === 'signin' && forgotMode && (
+              <div className="l-field">
+                <label>Email for the reset link</label>
+                <input
+                  name="resetEmail"
+                  type="email"
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                  required
+                  disabled={resetSending}
+                  onKeyDown={async (e) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    const value = (e.currentTarget as HTMLInputElement).value.trim();
+                    if (value) await sendResetLink(value);
                   }}
-                >Forgot password?</a>
+                />
+                <div className="l-row" style={{ marginTop: 8, gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={resetSending}
+                    onClick={async (e) => {
+                      const field = e.currentTarget.closest('.l-field') as HTMLElement | null;
+                      const value = field?.querySelector<HTMLInputElement>('input[name="resetEmail"]')?.value.trim();
+                      if (value) await sendResetLink(value);
+                    }}
+                  >
+                    {resetSending ? 'Sending…' : 'Send reset link'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={resetSending}
+                    onClick={() => setForgotMode(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
             )}
             <button
