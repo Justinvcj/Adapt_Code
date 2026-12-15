@@ -6,7 +6,7 @@ import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import {
   Menu, ChevronLeft, ChevronRight, Shuffle, Play, Check, FileText, Code2, Terminal,
-  List, ThumbsUp, ThumbsDown, MessageSquare, Star, Share2, Info, Bookmark, Undo,
+  List, ThumbsUp, ThumbsDown, MessageSquare, Share2, Info, Bookmark, BookmarkCheck, Undo,
   Maximize2, Settings, Grid3x3, Lock, ClipboardCheck, FileCode, Lightbulb,
   KeyRound, Timer, Sparkles, X,
 } from 'lucide-react';
@@ -186,6 +186,22 @@ export default function ProblemPage() {
     return () => clearInterval(t);
   }, []);
   const [leftW, setLeftW] = useState(50);
+  // "Save for later" never showed whether this problem was actually
+  // bookmarked -- it always rendered the same static icon (Star, not even
+  // Bookmark/BookmarkCheck despite Bookmark being imported and otherwise
+  // unused in this file) regardless of localStorage state, so there was no
+  // way to tell a saved problem from an unsaved one short of clicking and
+  // reading the transient toast. /problems' own bookmark toggle already
+  // does this correctly against the same `adaptcode.bookmarks.v1` key.
+  const BOOKMARKS_KEY = 'adaptcode.bookmarks.v1';
+  const [bookmarked, setBookmarked] = useState(false);
+  useEffect(() => {
+    if (!problem?.slug) return;
+    try {
+      const set = new Set<string>(JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || '[]'));
+      setBookmarked(set.has(problem.slug));
+    } catch { /* storage disabled */ }
+  }, [problem?.slug]);
   const defaultInput = problem?.defaultTestcase.input ?? {};
   const defaultExpected = problem?.defaultTestcase.expected ?? '';
   const [conBody, setConBody] = useState<React.ReactNode>(
@@ -595,21 +611,23 @@ export default function ProblemPage() {
             <span className="p-session-stat">Compile errors <b>{compileErrors}</b></span>
             <button
               className="p-bottom-action"
+              style={bookmarked ? { color: 'var(--accent)' } : undefined}
               onClick={() => {
-                const KEY = 'adaptcode.bookmarks.v1';
                 let set = new Set<string>();
-                try { set = new Set(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch {}
+                try { set = new Set(JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || '[]')); } catch {}
                 if (set.has(problem.slug)) {
                   set.delete(problem.slug);
+                  setBookmarked(false);
                   toast('Bookmark removed');
                 } else {
                   set.add(problem.slug);
+                  setBookmarked(true);
                   toast.success('Bookmarked');
                 }
-                try { localStorage.setItem(KEY, JSON.stringify(Array.from(set))); } catch {}
+                try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(Array.from(set))); } catch {}
               }}
-              title="Save for later"
-            ><Star size={14} /></button>
+              title={bookmarked ? 'Remove bookmark' : 'Save for later'}
+            >{bookmarked ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}</button>
             <button className="p-bottom-action" onClick={() => { navigator.clipboard?.writeText(window.location.href); toast.success('Link copied'); }} title="Copy link"><Share2 size={14} /></button>
           </div>
         </div>
