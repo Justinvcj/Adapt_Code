@@ -623,6 +623,17 @@ ul,ol { list-style:none; }
   .prob{flex-direction:column}
   .prob-l,.prob-r{width:100%!important;min-width:0}
   .prob-l{height:45vh;border-right:none;border-bottom:1px solid var(--border)}
+  /* .prob-r also gets an inline `style={{ flex: 'none', width: ... }}` from
+     the component (sized for the row layout's rigid-width column) --
+     without `flex:1!important` here to beat that inline flex:none the same
+     way `width:100%!important` above already beats its inline width, this
+     pane doesn't grow to fill the remaining column height at all, so it
+     sits at its own children's natural content height instead. Found
+     2026-12-15: the previous version of this breakpoint only added the
+     width override, which stacks both panes correctly, but left the code
+     editor pane itself collapsed to ~5px tall -- invisible and unusable --
+     because .ed-area's flex:1 had a near-zero parent to grow into. */
+  .prob-r{flex:1!important}
   .prob-div{display:none}
 }
 @media(max-width:768px){
