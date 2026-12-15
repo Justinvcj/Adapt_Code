@@ -3937,7 +3937,12 @@ Deployed across two more production Vercel builds (`fbe24b8`, `dae5a0f` —
 the search-palette and Settings-toggle fixes respectively), both confirmed
 `READY` on `target: production` before this entry was written.
 
-**Last narrated commit:** `d7e3824` (2026-12-14, see "Dec 14 (continued) —
+**Last narrated commit:** `7f4ecd8` (2026-12-14/15, see "Dec 14/15
+(continued) — 'keep going': search palette and two dead Settings toggles,
+plus a verification pass" above: the search-modal fix, the two dead
+Settings toggles, and the mobile/export verification pass, all deployed
+and live-verified). The prior narrated commit, `d7e3824` (2026-12-14, see
+"Dec 14 (continued) —
 'go berserk': a full UI sweep finds six more real bugs" above: fake filler
 problems + stale difficulty counts on short concepts, a broken GitHub OAuth
 button, a 100%-fake weekly activity chart, a Hints panel that never read
