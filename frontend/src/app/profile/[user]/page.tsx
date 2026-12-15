@@ -82,6 +82,18 @@ export default function ProfilePage() {
   // Real heatmap when the backend is up; synthetic PRNG when it isn't so the
   // profile never shows an empty grid in offline/preview mode.
   const { entries: heatmapEntries, live: heatmapLive } = useLiveHeatmap();
+  // Found 2026-12-15: the "X submission(s) in the last year" heading was
+  // bound to `totalSolved` (lifetime problems *solved*, not submissions,
+  // and not scoped to the last year) -- the same variable the "Solved"
+  // stat card and the donut caption correctly use for its own purpose a
+  // few lines down. Confirmed via direct SQL: an account with 7 real
+  // session_events (submissions) showed "1 submission" here because only
+  // 1 of those 7 was ever Accepted. The heatmap's own entries are already
+  // the real last-year per-day activity count this heading claims to
+  // show -- summing them gives the number the label actually promises.
+  const totalSubmissionsInYear = heatmapLive
+    ? heatmapEntries.reduce((a, e) => a + e.count, 0)
+    : totalSolved;
   const heatmap = useMemo(() => {
     if (heatmapLive && heatmapEntries.length) {
       // Build a date→count map, then walk 52 weeks × 7 days back from today
@@ -253,7 +265,7 @@ export default function ProfilePage() {
           <section className="prof2-heatmap-card">
             <header>
               <div className="prof2-heatmap-title">
-                <h3>{totalSolved} submission{totalSolved === 1 ? '' : 's'} in the last year</h3>
+                <h3>{totalSubmissionsInYear} submission{totalSubmissionsInYear === 1 ? '' : 's'} in the last year</h3>
                 <div className="prof2-heatmap-stats">
                   <span><Flame size={12} /> Streak <b>{streakValue}</b></span>
                   <span><Calendar size={12} /> Unlocked <b>{conceptsUnlocked}/12</b></span>
