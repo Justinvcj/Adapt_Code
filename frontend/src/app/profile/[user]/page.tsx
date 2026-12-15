@@ -321,7 +321,12 @@ export default function ProfilePage() {
         </main>
       </div>
       <Footer />
-      <EditProfileModal open={editOpen} onClose={() => setEditOpen(false)} />
+      <EditProfileModal
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        defaultName={user?.display_name || user?.email?.split('@')[0]}
+        defaultHandle={user?.email?.split('@')[0]}
+      />
     </>
   );
 }

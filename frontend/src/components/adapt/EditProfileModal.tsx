@@ -6,13 +6,36 @@ import Avatar from './Avatar';
 import { GithubIcon, TwitterIcon, LinkedinIcon } from './icons';
 import { useProfile, type Profile } from '@/lib/profile-store';
 
-type Props = { open: boolean; onClose: () => void };
+type Props = {
+  open: boolean;
+  onClose: () => void;
+  // The real account's effective display name/handle (e.g. from the signed-
+  // in user), used only to pre-fill the form the first time it opens for an
+  // account with no local override yet. Found 2026-12-15: without these,
+  // the modal always opened with blank Display name/Handle fields --
+  // `profile.name`/`profile.display_name` are an optional local-override
+  // layer (see profile-store.ts's DEFAULT_PROFILE, intentionally empty
+  // until a user customizes it) that this page's own `displayName`/`handle`
+  // computations already fall back past onto the real account -- but the
+  // modal never saw those fallbacks, so a user opening it to tweak just
+  // their bio saw their own name as empty, and had to know and retype it
+  // correctly or hit "Name is required" on Save.
+  defaultName?: string;
+  defaultHandle?: string;
+};
 
-export default function EditProfileModal({ open, onClose }: Props) {
+export default function EditProfileModal({ open, onClose, defaultName, defaultHandle }: Props) {
   const { profile, update, reset } = useProfile();
   const [draft, setDraft] = useState<Profile>(profile);
 
-  useEffect(() => { if (open) setDraft(profile); }, [open, profile]);
+  useEffect(() => {
+    if (!open) return;
+    setDraft({
+      ...profile,
+      name: profile.name || defaultName || '',
+      display_name: profile.display_name || defaultHandle || '',
+    });
+  }, [open, profile, defaultName, defaultHandle]);
 
   useEffect(() => {
     if (!open) return;
