@@ -4034,6 +4034,35 @@ Deployed across three more production Vercel builds (`0027ae0`, `bdda22c`,
 respectively) plus the one Cloud Run revision above, all confirmed
 `READY`/live before this entry was written.
 
+### Dec 15 (continued) — Java end-to-end, Problem of the Day, and a cosmetic "undefined ms" bug
+
+Kept going into the remaining untested surfaces: a full Java submission
+round trip, Problem of the Day, and the (nonexistent) diagnostic-quiz UI.
+
+Java grading confirmed working correctly end to end on production: a
+genuine syntax mistake in the first attempt (a missing closing brace,
+introduced while typing around Monaco's auto-bracket-pairing) graded as a
+real `Runtime Error`/compile error, and the AI explanation diagnosed it
+with surprising precision ("you opened two curly braces for the class and
+method scopes but only closed one of them before the file ended") — a good
+sign for that feature's accuracy, not a bug. The corrected submission
+graded `Accepted` with a real mastery-credit bump. Problem of the Day
+resolved correctly (a real catalog problem, real starter code) and its
+"Solve" link opened it cleanly. `/api/diagnostic` and `/api/badges` both
+remain backend features with zero frontend callers — confirmed via a
+repo-wide grep for each — unbuilt, not broken; left alone as out of scope
+for a bug sweep.
+
+One real bug found along the way: **the Submissions tab rendered the
+literal string "undefined ms"** for every row's Runtime column.
+`SubmissionsList.tsx` checked `s.runtime_ms !== null`, which a genuinely
+*undefined* (not `null`) value from the backend sails straight through —
+the backend doesn't populate this field yet at all, so this hit 100% of
+rows. `ExplanationPanel.tsx`, rendering the exact same field right next to
+it, already handled this correctly with `?? '—'`. Matched that pattern.
+Deployed and verified live: a fresh submission on the same problem now
+shows a clean "—" in the Runtime column instead of "undefined ms".
+
 **Last narrated commit:** `af089b7` (2026-12-15, see "Dec 15 — 'keep going'
 again" above: the real `/api/history` 500, the bookmark-state fix, the
 self-inflicted editor-collapse regression and its fix, and the profile
