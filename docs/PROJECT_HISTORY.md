@@ -4322,7 +4322,10 @@ security pass) into a same-day, low-risk one — this app's heavy
 breaking change. Don't assume a major version's size from its number
 alone; check what the codebase actually uses.
 
-**Last narrated commit:** `570e116` (2026-12-15, see "Dec 15 (security/
+**Last narrated commit:** `14e0eae` (2026-12-15, see "Dec 15 (Next.js 14 →
+15 upgrade)" above: the critical-CVE Next.js migration, deployed and
+live-verified same day). The prior narrated commit, `570e116` (2026-12-15,
+see "Dec 15 (security/
 dependency pass)" above: register_user hardening, the Forgot Password UX
 fix, the Next.js critical-CVE finding, and the numpy/Python-version
 dependency near-miss, all deployed and live-verified). The prior narrated
