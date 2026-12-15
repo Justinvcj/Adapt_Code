@@ -26,4 +26,4 @@ python-jose[cryptography]==3.5.0
 python-dotenv==1.2.4
 pytest==9.2.0
 pytest-asyncio==1.5.0
-sentry-sdk[fastapi]==2.74.0
+sentry-sdk==3.1.0  # NOT sentry-sdk[fastapi] -- the [fastapi] extra was removed in 3.x (FastAPI/Starlette are already direct deps of this app, so the integrations import fine without it; "pip install sentry-sdk[fastapi]==3.1.0" prints "does not provide the extra 'fastapi'" but still installs)

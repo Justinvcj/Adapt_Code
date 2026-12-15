@@ -12,7 +12,16 @@ if _sentry_dsn:
         dsn=_sentry_dsn,
         environment=os.environ.get("ENV", "development"),
         traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
-        send_default_pii=False,
+        # `send_default_pii` was removed outright in sentry-sdk 3.x (bumped
+        # 2026-12-15) in favor of a much more granular `data_collection`
+        # option (see sentry_sdk/data_collection.py). Found the hard way,
+        # same as the Dec 9 incident below: `data_collection`'s per-field
+        # default for `user_info` is `True` -- the OPPOSITE of
+        # `send_default_pii`'s old default -- so simply dropping the old
+        # kwarg would have silently started sending user PII (IP, email,
+        # etc.) on every event. Explicitly opting back out here to keep
+        # this app's original privacy posture, not the new SDK's default.
+        data_collection={"user_info": False},
         integrations=[
             # Both the transaction_style kwarg on these integrations and the
             # profiles_sample_rate option above were removed by a newer
