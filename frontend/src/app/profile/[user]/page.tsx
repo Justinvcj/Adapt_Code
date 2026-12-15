@@ -37,7 +37,7 @@ function relTime(iso: string): string {
 }
 
 export default function ProfilePage() {
-  const { user } = useAuth();
+  const { user, status } = useAuth();
   const { profile, update } = useProfile();
   const { mastery } = useLiveMastery();
   const [editOpen, setEditOpen] = useState(false);
@@ -118,6 +118,32 @@ export default function ProfilePage() {
     }
     return weeks;
   }, [heatmapEntries, heatmapLive]);
+
+  // Found 2026-12-15: this page had no auth gate at all, so an anonymous
+  // visitor hitting /profile/me (or anyone's handle) directly saw
+  // useLiveMastery()'s MOCK_MASTERY fallback (96%/88%/74%/81%... real
+  // sample-learner numbers, same ones Landing.tsx uses *with* an explicit
+  // "Sample learner" label) rendered as if they were real, with no
+  // indication it wasn't real data -- right next to the genuinely-honest
+  // "0 submissions in the last year" from the heatmap (which has no fake
+  // fallback for an anonymous session). Gated the same way app/page.tsx
+  // already gates the Today page.
+  if (status === 'loading') {
+    return <div style={{ minHeight: '100dvh', background: 'var(--bg)' }} />;
+  }
+  if (status === 'anonymous') {
+    return (
+      <>
+        <Navbar active="profile" />
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', flexDirection: 'column', gap: 12 }}>
+          <h2 style={{ fontSize: 16 }}>Sign in to view this profile</h2>
+          <p style={{ color: 'var(--tx-2)', fontSize: 14 }}>Profiles are only visible to signed-in students.</p>
+          <Link href="/login" className="btn btn-primary" style={{ marginTop: 8 }}>Sign in</Link>
+        </div>
+        <Footer />
+      </>
+    );
+  }
 
   return (
     <>
