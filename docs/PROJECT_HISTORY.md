@@ -4259,6 +4259,69 @@ Full triage recorded in the security-backlog memory
 (`security_backlog_2026-11-11.md`) for future reference, since it's
 checked whenever auth/CORS/dependency work touches this project again.
 
+### Dec 15 (Next.js 14 → 15 upgrade) — the critical-CVE finding from the security pass, actually fixed
+
+Direct follow-up to the Next.js finding flagged in the security/dependency
+pass above: asked to go ahead with the upgrade as its own dedicated
+effort. Scoped the breaking-change surface before touching anything,
+since Next 15's headline breaking change — `cookies()`, `headers()`,
+`draftMode()`, and dynamic route `params`/`searchParams` all becoming
+async (`Promise`-wrapped) in Server Components — can touch a lot of
+surface area in a typical Next app. This app's architecture sidesteps
+nearly all of it: a repo-wide grep found zero uses of `next/headers`
+anywhere, no `middleware.ts` (another common Next-15 breakage source),
+and all three dynamic-route pages (`problem/[id]`, `mastery/[concept]`,
+`profile/[user]`) are `"use client"` components using the client-side
+`useParams()` hook from `next/navigation`, not the Server Component
+`params` prop — so the async-params change doesn't apply to them at all.
+The two non-client pages (`privacy`, `terms`) are static with no dynamic
+segment and don't reference `params` either. Net breaking-change surface:
+zero code changes needed, confirmed before starting rather than assumed.
+
+Picked **15.5.29**, not the `npm audit` `fixAvailable` suggestion of
+`16.5.1`, by actually reading each CVE's affected-version range: every
+one of them — including the critical AVIF/SVG Image Optimization RCEs —
+caps at `<=15.5.27` or `<=15.5.28`, and 15.5.29 is newer than both. One
+major version jump instead of two, same full security benefit, smaller
+breaking-change surface. Bumped `next` and `eslint-config-next` together,
+installed cleanly, `tsc --noEmit` clean, `npm run build` produced all 18
+routes with no new errors (one pre-existing, harmless OpenTelemetry/
+Sentry webpack warning, unrelated to this upgrade). Re-ran
+`npm audit --omit=dev` afterward: the `next` entry dropped from
+**critical** to **moderate**, and the one remaining advisory is purely
+next's own *bundled, build-time-only* copy of postcss (not a runtime
+attack surface) — every actual Next.js-specific RCE/DoS/SSRF/
+cache-poisoning CVE found in the security pass is now gone. Fully
+closing even that last postcss entry needs Next 16, deliberately left
+for a future pass per the same reasoning that picked 15 over 16 here.
+
+Verified locally before deploying, not just "the build succeeded": full
+dev-server pass — sign-in, the Today page with real data, a real problem
+page with Monaco loading starter code, a full `/api/submit` round trip
+(two intentionally-malformed attempts correctly diagnosed by the AI
+explanation as real indentation/logic errors — a Monaco auto-indent
+typing artifact from the test tooling, not an app bug, matching a pattern
+seen several times earlier this same day — then a corrected submission
+graded Accepted with mastery applied), and the profile page rendering
+real submission-count and mastery data. Deployed via the normal `git
+push` → Vercel auto-deploy path (commit `e2c4fdf` — note: this commit's
+message only describes an unrelated already-deployed `history.py` fix
+that got bundled in by an accidental `git add` ordering mistake; the
+Next.js 15 bump is also genuinely in this same commit, just not
+described by its title) and re-verified live on production:
+`adapt-code.vercel.app/login` renders correctly, a real sign-in works,
+and a full real submission on `Is Even` graded Accepted with a real
++36.9 pt mastery gain.
+
+**Lesson, worth remembering for any future major-version framework
+upgrade**: scoping the actual breaking-change surface with a few greps
+*before* starting turned what looked like a large, multi-hour, high-risk
+migration (the reason it was deliberately deferred out of the broader
+security pass) into a same-day, low-risk one — this app's heavy
+`"use client"` architecture happened to avoid nearly every Next-15
+breaking change. Don't assume a major version's size from its number
+alone; check what the codebase actually uses.
+
 **Last narrated commit:** `570e116` (2026-12-15, see "Dec 15 (security/
 dependency pass)" above: register_user hardening, the Forgot Password UX
 fix, the Next.js critical-CVE finding, and the numpy/Python-version
