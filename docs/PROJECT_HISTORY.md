@@ -4259,7 +4259,11 @@ Full triage recorded in the security-backlog memory
 (`security_backlog_2026-11-11.md`) for future reference, since it's
 checked whenever auth/CORS/dependency work touches this project again.
 
-**Last narrated commit:** `95b08c8` (2026-12-15, see "Dec 15 (continued
+**Last narrated commit:** `570e116` (2026-12-15, see "Dec 15 (security/
+dependency pass)" above: register_user hardening, the Forgot Password UX
+fix, the Next.js critical-CVE finding, and the numpy/Python-version
+dependency near-miss, all deployed and live-verified). The prior narrated
+commit, `95b08c8` (2026-12-15, see "Dec 15 (continued
 again) — two more real bugs on the profile page, several clean checks"
 above: the submissions-count fix and the Edit Profile pre-fill fix, both
 deployed and live-verified). The prior narrated commit, `c9d2dee`
