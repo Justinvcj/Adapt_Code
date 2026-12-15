@@ -3937,6 +3937,103 @@ Deployed across two more production Vercel builds (`fbe24b8`, `dae5a0f` —
 the search-palette and Settings-toggle fixes respectively), both confirmed
 `READY` on `target: production` before this entry was written.
 
+### Dec 15 — "keep going" again: a profile page leaking fake mastery to anonymous visitors, a real production 500, and a self-inflicted editor regression
+
+Kept sweeping past the previous entry. Four more real bugs, two of them
+significant: a genuine production 500 that had been silently broken since
+Dec 12, and a regression this very session's own earlier fix had
+introduced without being caught.
+
+1. **`/api/history` 500'd for every single call, a real production bug
+   live since Dec 12.** Noticed first as a 500 in the browser console on
+   `/profile/me`; confirmed via direct `curl` that it 500'd for a real
+   authenticated account too, not just anonymously. Root cause:
+   `get_history()` in `backend/app/routers/history.py` joins
+   `session_events` with an embedded `problems(title)` relation through
+   the **user-JWT** client — but the Dec 12 F-19/F-20 lockdown
+   (`2026_12_12_lock_down_problems_select.sql`) revoked `authenticated`'s
+   SELECT grant on `problems` entirely, same as `anon`'s. Every other call
+   site that reads `problems` was migrated to the service-role client as
+   part of that fix (and its two follow-up incidents, both already
+   narrated in the Dec 12 entry) — this one was missed because it reaches
+   `problems` only implicitly, through a join, not a direct
+   `.table("problems")` call, so it didn't show up in a text search for
+   that literal. Grepped the whole backend afterward for `problems(` to
+   confirm it was the only remaining call site with this exact shape.
+   Fixed by switching to `new_supabase_admin()`, matching the established
+   pattern. Deployed as Cloud Run revision `adaptcode-backend-00060-tmv`;
+   verified live (`/api/history` → 200 with real joined data,
+   `/health` clean).
+
+2. **"Save for later" never showed whether a problem was actually
+   bookmarked.** The button always rendered a static `Star` icon
+   regardless of `localStorage['adaptcode.bookmarks.v1']` state — clicking
+   it correctly toggled the stored bookmark (with a toast), but revisiting
+   a saved problem gave no visual indication it was already saved.
+   `Bookmark` was already imported in this file but completely unused,
+   suggesting this was meant to work like `/problems`' own bookmark toggle
+   (which already does this correctly: `Bookmark`/`BookmarkCheck` icons,
+   accent color when saved, same localStorage key) and never got finished.
+   Wired to the same pattern. Verified: icon changes to the filled
+   `BookmarkCheck` + accent color on bookmark, and the state survives a
+   full page reload (confirmed directly via the localStorage key).
+
+3. **A regression in this session's own earlier fix: the code editor
+   collapsed to ~5px tall at 768-1100px widths.** Found live while testing
+   the Run button — the editor was present in the DOM with the correct
+   starter code, but rendered in an unusable sliver. Traced to the Dec 14
+   fix (`cdad09d`) that stacked `.prob-l`/`.prob-r` into a column at narrow
+   widths: that fix added `width:100%!important` to beat an inline
+   `style={{ flex: 'none', width: ... }}` the component sets on `.prob-r`
+   (sized for the row layout's rigid-width column), but didn't do the same
+   for `flex`. In row mode `flex:none` is correct (rigid width, full
+   height via cross-axis stretch); once stacked into a column, height
+   becomes the main axis, and `flex:none` means `.prob-r` no longer grows
+   to fill remaining column height — it sits at its children's natural
+   content height, squeezing `.ed-area`'s `flex:1` (the actual Monaco
+   container) down to its floor. This is worse than the original bug that
+   fix was meant to solve: before, narrow widths clipped the *description*
+   text; after, they made the *code editor* unusable, at the same widths,
+   for every problem. Fixed with `flex:1!important` on `.prob-r` in the
+   same breakpoint. Verified via direct `getBoundingClientRect()`
+   measurement before (5px) and after (~192px) the fix, plus a visual
+   screenshot showing the full starter code readable; confirmed the normal
+   side-by-side layout at 1440px is unaffected. **Lesson, worth
+   repeating**: the Dec 14 verification of that original fix only checked
+   that the left panel's *text* wasn't clipped — it never checked the
+   right panel's *editor* rendered at a usable height. A fix for one
+   symptom at a given width needs to re-verify every sibling element at
+   that same width, not just the one the bug report was about.
+
+4. **`/profile/[user]` had no auth gate at all**, unlike every other
+   authenticated route in the app (the Today page redirects anonymous
+   visitors to `Landing`; the problem page shows an explicit "Sign in to
+   open this problem" state). Anyone hitting `/profile/me` or
+   `/profile/<any-handle>` directly without signing in saw
+   `useLiveMastery()`'s `MOCK_MASTERY` fallback — 96%/88%/74%/81% mastery,
+   "23/23 solved" etc, the same sample-learner numbers `Landing.tsx` uses
+   *with* an explicit "Sample learner" label — rendered as if real, with
+   no such labeling here, sitting right next to the genuinely-honest "0
+   submissions in the last year" from the heatmap (which has no fake
+   fallback for an anonymous session). Gated the same way `app/page.tsx`
+   already gates the Today page. Deliberately left `status === 'offline'`
+   (backend unreachable, not logged out) ungated — the mock fallback there
+   is the documented, intended offline-fallback behavior, not this bug.
+   Verified live end to end: genuinely signed out (via the real "Sign
+   out" button, not just clearing visible cookies) shows "Sign in to view
+   this profile"; signed back in shows real data again. Caught one of its
+   own false leads along the way: a stale page initially appeared to
+   still show fake data post-deploy, which turned out to be this session's
+   own heavy automated testing tripping a rate limit and producing
+   transient 403/`ERR_CONNECTION_CLOSED` noise on the `/api/auth/me` check
+   in one browser tab — resolved by testing in a clean tab with a real
+   sign-out instead of assuming the fix had failed.
+
+Deployed across three more production Vercel builds (`0027ae0`, `bdda22c`,
+`01854f1` — bookmark, editor-regression, and profile-gate fixes
+respectively) plus the one Cloud Run revision above, all confirmed
+`READY`/live before this entry was written.
+
 **Last narrated commit:** `7f4ecd8` (2026-12-14/15, see "Dec 14/15
 (continued) — 'keep going': search palette and two dead Settings toggles,
 plus a verification pass" above: the search-modal fix, the two dead
