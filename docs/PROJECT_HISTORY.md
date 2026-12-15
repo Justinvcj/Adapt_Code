@@ -4322,6 +4322,61 @@ security pass) into a same-day, low-risk one — this app's heavy
 breaking change. Don't assume a major version's size from its number
 alone; check what the codebase actually uses.
 
+### Dec 15 (sentry-sdk major bump) — the last deliberately-held Dependabot PR, closed
+
+Direct follow-up to the security/dependency pass earlier the same day:
+Dependabot PR #34 (`sentry-sdk` 2.74.0 → 3.1.0) was deliberately left
+open rather than merged blind, given this is exactly the class of
+dependency that caused a real production incident before (2026-12-09: an
+unpinned floor resolved a release that removed `init()` kwargs and
+crashed every new Cloud Run revision on startup). Applied the same
+methodology used for every dependency change this session: inspect the
+new version's actual API in an isolated venv first, then verify via a
+real `gcloud builds submit --config=backend/cloudbuild.yaml .` (not a
+local venv alone — this dev machine runs Python 3.14, production runs
+`python:3.11-slim`).
+
+Found two real breaking changes, both the kind that would have repeated
+the Dec 9 incident if bumped blind:
+
+1. **The `[fastapi]` extra was removed in sentry-sdk 3.x.**
+   `pip install "sentry-sdk[fastapi]==3.1.0"` prints "does not provide the
+   extra 'fastapi'" — a warning, not a hard error, so a naive bump
+   wouldn't even fail visibly at install time. Harmless in practice here
+   since FastAPI/Starlette are already direct dependencies of this app
+   (the integration imports work fine without the extra), but the pin
+   itself needed to change from `sentry-sdk[fastapi]==2.74.0` to plain
+   `sentry-sdk==3.1.0` to stop implying a package extra that no longer
+   exists.
+
+2. **`send_default_pii` was removed outright**, replaced by a much more
+   granular `data_collection` option covering nine separate categories
+   (user identity, cookies, HTTP headers, query params, request/response
+   bodies, GraphQL, generative-AI inputs/outputs, MCP, stack frame
+   variables). The one that actually mattered: resolving an empty
+   `data_collection={}` against `sentry_sdk/data_collection.py`'s own
+   defaults showed `user_info` defaults to **`True`** — the *opposite* of
+   `send_default_pii`'s old default of `False`. Simply dropping the now
+   -invalid kwarg (the obvious naive fix) would have silently started
+   sending user PII — IP address, email — on every Sentry event in
+   production, a real privacy regression that `pip install` and `tsc`
+   -style type-checking can't catch, since `sentry_sdk.init()`'s Python
+   signature in 3.x is a generic `*args, **kwargs` (options are validated
+   internally against a dict, not via the function signature) — this had
+   to be found by actually constructing a client and inspecting its
+   resolved options, not by reading a signature. Fixed by explicitly
+   setting `data_collection={"user_info": False}` in
+   `backend/app/main.py`'s `sentry_sdk.init()` call, preserving this
+   app's original privacy posture instead of silently inheriting the new
+   SDK's more permissive default.
+
+Verified live on the resulting Cloud Run revision
+(`adaptcode-backend-00062-dxf`): `/health` clean, a real login, a full
+`/api/submit` round trip (graded Accepted), and a deliberate 404 to a
+nonexistent route to confirm the service doesn't crash on an error path
+— all clean, no startup crash (the exact failure mode of the Dec 9
+incident). Commit `b332e3d`.
+
 **Last narrated commit:** `14e0eae` (2026-12-15, see "Dec 15 (Next.js 14 →
 15 upgrade)" above: the critical-CVE Next.js migration, deployed and
 live-verified same day). The prior narrated commit, `570e116` (2026-12-15,
