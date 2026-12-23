@@ -405,8 +405,12 @@ def test_api_login_successful_clears_lockout(client: TestClient, disable_limiter
         {"display_name": "Test User", "is_pro": True}
     ]
 
+    # login() signs in on a fresh new_supabase_admin() client (not the shared
+    # get_supabase_admin() singleton) since the Dec 9 identity-pollution fix,
+    # so that is what has to be mocked for the sign-in to succeed.
     with patch("app.routers.auth.check_login_lockout", return_value=None), \
          patch("app.routers.auth.get_supabase_admin", return_value=mock_sb), \
+         patch("app.routers.auth.new_supabase_admin", return_value=mock_sb), \
          patch("app.routers.auth.clear_login_lockout") as mock_clear, \
          patch("app.routers.auth.audit_log"):
 
