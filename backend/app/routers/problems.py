@@ -700,7 +700,17 @@ async def get_explanation_status(event_id: str, user: CurrentUser = Depends(get_
 
 
 @router.get("/next-problem")
-async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user)):
+async def get_next_problem_endpoint(easier: bool = False, user: CurrentUser = Depends(get_current_user)):
+    """Pick the student's next problem.
+
+    `easier=true` is the Today page's "Give me something easier" button.
+    Until 2026-12-23 that button went to the exact same endpoint as "Start
+    practising" with no flag at all, so it could (and in a live test did)
+    hand back a Medium problem straight after an Easy one. When the student
+    explicitly asks for easier, honour it by forcing the bandit's own
+    "easier_problem" action instead of letting LinUCB pick; the decision is
+    still logged below so reward attribution stays correct.
+    """
     user_id = user.user_id
     mastery = await get_mastery_vector(user.jwt, user_id)
     recent_events = await get_recent_events(user.jwt, user_id, limit=5)
@@ -719,6 +729,8 @@ async def get_next_problem_endpoint(user: CurrentUser = Depends(get_current_user
     allowed = agent.get_allowed_actions(mastery, weakest)
 
     action = agent.select_action(x, allowed)
+    if easier:
+        action = agent.ACTIONS.index("easier_problem")
 
     next_problem = await select_next_problem(
         jwt=user.jwt,

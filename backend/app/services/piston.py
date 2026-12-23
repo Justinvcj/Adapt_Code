@@ -597,16 +597,18 @@ async def run_test_cases(code: str, language: str, test_cases: List[Dict[str, An
     for tc in test_cases:
         try:
             result = await execute_on_piston(wrapped, language, stdin=tc.get("input", ""))
-        except httpx.HTTPStatusError as e:
-            # Piston itself refused this request — treat as runtime error so the
-            # whole submit doesn't 500.
-            first_failure = {
-                "input": tc.get("input", ""),
-                "expected": tc.get("expected_output", ""),
-                "actual": str(e)[:400],
-                "verdict": "runtime_error",
-            }
-            break
+        except (httpx.HTTPStatusError, httpx.TransportError) as e:
+            # Piston itself refused or never answered this request. That is a
+            # sandbox failure, not the student's code crashing, so it must not
+            # become a recorded "Runtime Error" verdict (which /api/submit
+            # writes to session_events and feeds to BKT as evidence the student
+            # got it wrong). Found 2026-12-23 in a live test: a fresh account's
+            # very first submit came back "Runtime Error, 0 of 8" for a stub
+            # that the Run button had just executed fine, and the next submit
+            # of the identical code graded Wrong Answer 3 of 8 -- the student
+            # was penalised for a sandbox hiccup. Raising PistonBusyError makes
+            # main.py's handler answer 503 "try again" and records nothing.
+            raise PistonBusyError(f"Piston sandbox error: {str(e)[:200]}") from e
 
         run_result = result.get("run", {}) or {}
         compile_result = result.get("compile", {}) or {}
@@ -676,18 +678,12 @@ async def run_visible_cases(code: str, language: str, test_cases: List[Dict[str,
     for tc in test_cases:
         try:
             result = await execute_on_piston(wrapped, language, stdin=tc.get("input", ""))
-        except PistonBusyError:
+        except (PistonBusyError, httpx.HTTPStatusError, httpx.TransportError):
+            # Same reasoning as run_test_cases(): a sandbox failure is not the
+            # student's runtime error, so report "busy" (503) instead of a
+            # misleading per-case "Runtime Error".
             busy = True
             break
-        except httpx.HTTPStatusError as e:
-            results.append({
-                "input": tc.get("input", ""),
-                "expected_output": tc.get("expected_output", ""),
-                "actual_output": str(e)[:400],
-                "passed": False,
-                "verdict": "runtime_error",
-            })
-            continue
 
         run_result = result.get("run", {}) or {}
         compile_result = result.get("compile", {}) or {}
