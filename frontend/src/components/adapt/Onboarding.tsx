@@ -26,7 +26,7 @@ const STEPS: Step[] = [
     title: 'Prerequisite-gated progression',
     body: (
       <>
-        Concepts unlock once you hit 50 % mastery in whatever came before. Locked nodes show you how close you are. Nothing is paywalled — the gate is <b>competence</b>.
+        Concepts unlock once you hit 85 % mastery in whatever came before. Locked nodes show you how close you are. Nothing is paywalled — the gate is <b>competence</b>.
       </>
     ),
     placement: 'bottom',

@@ -162,12 +162,40 @@ export type RunResponse = {
   results: RunCaseResult[];
 };
 
+export type ApiHistoryEvent = {
+  event_id: string;
+  concept_tag: string;
+  difficulty_level: string;
+  final_verdict: string;
+  timestamp: string;
+  problems: { title: string } | null;
+};
+
+export const historyAPI = {
+  page: (page: number, limit = 50) =>
+    api.get<{ status: string; data: ApiHistoryEvent[] }>(`/api/history?page=${page}&limit=${limit}`),
+  /** Every submission event for the signed-in student, newest first. The
+   *  backend caps a page at 50, so this pages until a short page (bounded by
+   *  maxPages so a very long history can't fire unbounded requests). */
+  all: async (maxPages = 20): Promise<ApiHistoryEvent[]> => {
+    const out: ApiHistoryEvent[] = [];
+    for (let p = 1; p <= maxPages; p++) {
+      const r = await historyAPI.page(p, 50);
+      const rows = r?.data ?? [];
+      out.push(...rows);
+      if (rows.length < 50) break;
+    }
+    return out;
+  },
+};
+
 export const problemsAPI = {
   start:    (problem_id: string) => api.post<{ status: string }>('/api/start', { problem_id }),
   abandon:  (problem_id: string) => api.post<{ status: string }>('/api/abandon', { problem_id }),
   submit:   (req: SubmitRequest) => api.post<SubmitResponse>('/api/submit', req),
   run:      (req: RunRequest) => api.post<RunResponse>('/api/run', req),
-  next:     () => api.get<{ problem_id: string }>('/api/next-problem'),
+  next:     (opts?: { easier?: boolean }) =>
+    api.get<{ problem_id: string }>(opts?.easier ? '/api/next-problem?easier=true' : '/api/next-problem'),
   list:     () => api.get<{ status: string; data: ApiProblemSummary[] }>('/api/problems'),
   get:      (id: string) => api.get<{ status: string; problem: ApiProblem }>(`/api/problems/${id}`),
 };

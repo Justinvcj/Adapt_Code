@@ -127,7 +127,7 @@ export default function TodayPage() {
                   <button className="btn btn-primary ac-btn-lg" onClick={() => router.push('/learn')}>
                     <Play size={15} fill="currentColor" /> Start practising
                   </button>
-                  <button className="btn ac-btn-quiet ac-btn-lg" onClick={() => router.push('/learn')}>Give me something easier</button>
+                  <button className="btn ac-btn-quiet ac-btn-lg" onClick={() => router.push('/learn?easier=1')}>Give me something easier</button>
                 </div>
               </div>
             </section>

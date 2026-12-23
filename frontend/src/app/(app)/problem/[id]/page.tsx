@@ -441,13 +441,24 @@ export default function ProblemPage() {
       applySubmission(sub);
     } catch (err) {
       toast.dismiss(t);
+      // Never fake a grade when a real backend is configured. Until
+      // 2026-12-23 every non-401 error here (sandbox busy 503, rate limit
+      // 429, a 500, a network drop) fell through to simulateSubmission(),
+      // which shows a random "Accepted"/"Wrong Answer" with a made-up mastery
+      // gain that never reached the server. The simulator is only for the
+      // offline build (API_ENABLED === false, handled above / ApiOffline).
       if (err instanceof ApiOffline) {
         applySubmission(simulateSubmission());
       } else if (err instanceof ApiError && err.status === 401) {
         toast.error('Sign in to submit for grading');
+      } else if (err instanceof ApiError && err.status === 503) {
+        toast.error('Sandbox is busy — your code was not graded. Try again in a few seconds.');
+      } else if (err instanceof ApiError && err.status === 429) {
+        toast.error('Too many submissions — wait a moment and try again');
+      } else if (err instanceof ApiError && typeof err.detail === 'string' && err.status < 500) {
+        toast.error(err.detail);
       } else {
-        toast.error('Grader unreachable — falling back to local check');
-        applySubmission(simulateSubmission());
+        toast.error('Could not reach the grader — your code was not graded. Try again.');
       }
     }
   };

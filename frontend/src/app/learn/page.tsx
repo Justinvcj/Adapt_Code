@@ -1,6 +1,6 @@
 "use client";
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { CONCEPT_BY_ID } from '@/data/concepts';
 import { problemsAPI, API_ENABLED, ApiOffline, ApiError } from '@/lib/api';
@@ -14,8 +14,20 @@ import { useLiveMastery, pickWeakestUnlocked } from '@/lib/live-data';
  * (which runs LinUCB on the server). Falls back to local-mock routing
  * when the backend is unreachable.
  */
+// useSearchParams() must sit inside a Suspense boundary in the App Router
+// (same pattern as app/login/page.tsx).
 export default function LearnDispatcher() {
+  return (
+    <Suspense fallback={null}>
+      <LearnDispatcherInner />
+    </Suspense>
+  );
+}
+
+function LearnDispatcherInner() {
   const router = useRouter();
+  // "Give me something easier" on the Today page links here with ?easier=1.
+  const easier = useSearchParams()?.get('easier') === '1';
   const { mastery, live, loading } = useLiveMastery();
 
   useEffect(() => {
@@ -42,7 +54,7 @@ export default function LearnDispatcher() {
         return;
       }
       try {
-        const next = await problemsAPI.next();
+        const next = await problemsAPI.next({ easier });
         const slug = (next as { problem_id?: string; id?: string; slug?: string })
           ?.problem_id
           ?? (next as { slug?: string })?.slug
@@ -60,7 +72,7 @@ export default function LearnDispatcher() {
         router.replace('/problem/two-sum');
       }
     })();
-  }, [loading, mastery, router]);
+  }, [loading, mastery, router, easier]);
 
   return (
     <div style={{
