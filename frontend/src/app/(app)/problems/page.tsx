@@ -10,7 +10,7 @@ import PotdCard from '@/components/adapt/PotdCard';
 import { PROBLEMS } from '@/components/adapt/data';
 import { PROBLEM_LIST } from '@/data/problems';
 import { CONCEPTS, CONCEPT_BY_ID, type ConceptId } from '@/data/concepts';
-import { problemsAPI, API_ENABLED } from '@/lib/api';
+import { problemsAPI, historyAPI, API_ENABLED } from '@/lib/api';
 
 const SLUG_BY_ID: Record<number, string> = PROBLEM_LIST.reduce(
   (acc, p) => { acc[p.id] = p.slug; return acc; },
@@ -59,9 +59,13 @@ function saveBookmarks(set: Set<string>) {
 export default function ProblemsPage() {
   const router = useRouter();
   const [search, setSearch] = useState('');
-  const [rows, setRows] = useState<Row[]>(() =>
-    PROBLEMS.map((p) => ({ ...p, slug: SLUG_BY_ID[p.id] ?? 'coming-soon' })),
-  );
+  // The static PROBLEMS list is only the offline fallback. With a real
+  // backend configured, start empty: until 2026-12-23 this seeded the table
+  // with the mock list (30 rows, "12/4033 Solved", sample ✓ marks) and a
+  // signed-in student saw someone else's fake progress for a couple of
+  // seconds on every visit, or for good if the request failed.
+  const mockRows = () => PROBLEMS.map((p) => ({ ...p, slug: SLUG_BY_ID[p.id] ?? 'coming-soon' }));
+  const [rows, setRows] = useState<Row[]>(() => (API_ENABLED ? [] : mockRows()));
   const [isLive, setIsLive] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>('id');
   const [sortDir, setSortDir] = useState<1 | -1>(1);
@@ -77,6 +81,21 @@ export default function ProblemsPage() {
     (async () => {
       try {
         const res = await problemsAPI.list();
+        // Per-student solved/attempted status from the student's own history.
+        // Live rows used to hard-code st: '' so the ✓ column, the "Solved"
+        // counter and the Solved/Attempted filters never reflected anything
+        // (a test account showed 0/473 right after an Accepted submit).
+        // Anonymous visitors get a 401 here, which simply means no status.
+        const statusByTitle = new Map<string, 'solved' | 'attempted'>();
+        try {
+          const events = await historyAPI.all();
+          for (const e of events) {
+            const title = e.problems?.title;
+            if (!title) continue;
+            if (e.final_verdict === 'Accepted') statusByTitle.set(title, 'solved');
+            else if (!statusByTitle.has(title)) statusByTitle.set(title, 'attempted');
+          }
+        } catch { /* anonymous or history unavailable: no status marks */ }
         const next: Row[] = res.data.map((p) => {
           const tag = p.concept_tag as ConceptId | undefined;
           // Backend sends `acceptance` as a 0..1 ratio, or null when no student
@@ -91,7 +110,7 @@ export default function ProblemsPage() {
             title: p.title,
             diff: (p.difficulty_level.charAt(0).toUpperCase() + p.difficulty_level.slice(1)) as Row['diff'],
             acc: accPct,
-            st: '',
+            st: statusByTitle.get(p.title) ?? '',
             slug: titleToSlug(p.title),
             concept: tag && CONCEPT_IDS.has(tag) ? tag : undefined,
           };
@@ -99,9 +118,12 @@ export default function ProblemsPage() {
         setRows(next);
         setIsLive(true);
       } catch {
-        /* keep mock fallback */
+        // Backend unreachable: fall back to the static catalogue so the page
+        // is never empty (CLAUDE.md's offline-fallback rule).
+        setRows(mockRows());
       }
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleSort = (k: SortKey) => {

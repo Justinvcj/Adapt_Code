@@ -73,6 +73,29 @@ export function fallbackMasteryMap(): LiveMasteryMap {
   return out;
 }
 
+/**
+ * A neutral "nothing loaded yet" map: 0% everywhere, only the root concepts
+ * (no prerequisites) unlocked. Used as the starting state when a real
+ * backend is configured, so a signed-in student never sees MOCK_MASTERY's
+ * sample learner (96% Basic Syntax, 23/24 solved, ...) flash up as if it
+ * were their own progress while /api/mastery is in flight -- seen in a live
+ * test 2026-12-23 on /mastery/[concept]. MOCK_MASTERY stays the offline
+ * (API_ENABLED === false) fallback only.
+ */
+export function emptyMasteryMap(): LiveMasteryMap {
+  const out = {} as LiveMasteryMap;
+  for (const c of CONCEPTS) {
+    out[c.id] = {
+      mastery: 0,
+      unlocked: c.prereqs.length === 0,
+      solved: 0,
+      attempted: 0,
+      prerequisites: c.prereqs,
+    };
+  }
+  return out;
+}
+
 export type LiveMasteryState = {
   mastery: LiveMasteryMap;
   live: boolean;      // true when the data came from the backend, false when it's the mock
@@ -86,7 +109,7 @@ export type LiveMasteryState = {
  */
 export function useLiveMastery(): LiveMasteryState {
   const [state, setState] = useState<LiveMasteryState>({
-    mastery: fallbackMasteryMap(),
+    mastery: API_ENABLED ? emptyMasteryMap() : fallbackMasteryMap(),
     live: false,
     loading: API_ENABLED,
   });

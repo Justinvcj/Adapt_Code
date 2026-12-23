@@ -106,7 +106,7 @@ export default function ConceptRow({ concept, mastery, unlockBlockedBy, recommen
             </>
           ) : (
             <div className="crow-locked-note">
-              <Lock size={12} /> Unlock after reaching 50 % in {unlockBlockedBy}
+              <Lock size={12} /> Unlock after reaching 85 % in {unlockBlockedBy}
             </div>
           )}
         </footer>
